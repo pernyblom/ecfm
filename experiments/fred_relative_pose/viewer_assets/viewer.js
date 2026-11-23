@@ -4,9 +4,9 @@ const data = window.POSE_DATA;
 const $ = (id) => document.getElementById(id);
 const cameraCanvas = $("camera");
 const orbitCanvas = $("orbit");
-const colors = { pose: "#5ee8cf", target: "#ffc881", history: "#b7c8db", faint: "#5c7089" };
+const colors = { pose: "#5ee8cf", target: "#ffc881", history: "#b7c8db", frustum: "#9faef3" };
 const photos = new Map();
-const state = { example: 0, frame: 0, yaw: -0.75, pitch: 0.36, zoom: 1, drag: null, play: null };
+const state = { example: 0, frame: 0, yaw: 0, pitch: 0, zoom: 1, drag: null, play: null };
 const add = (a, b) => a.map((x, i) => x + b[i]);
 const sub = (a, b) => a.map((x, i) => x - b[i]);
 const mul = (a, scalar) => a.map((x) => scalar * x);
@@ -179,19 +179,17 @@ function drawCamera() {
   $("rgb-status").textContent = status;
 }
 
-function makeOrbitProject(item, mode, w, h, index) {
-  if (mode === "camera") {
-    const coords = cameraTransform(w, h, item, index);
-    return (point) => coords.map(pixelProject(point, item));
-  }
-  const pathCenter = mul(add(item.positions[0], item.positions.at(-1)), 0.5);
-  const overview = mode === "overview";
-  const target = overview ? mul(pathCenter, 0.55) : item.positions[index];
-  const extent = Math.max(2.7, ...item.positions.map((p) => norm(sub(p, target))));
-  const distance = (overview ? Math.max(5, 2.1 * extent) : Math.max(3.3, 1.3 * extent)) / state.zoom;
+function orbitBasis() {
   const sy = Math.sin(state.yaw), cy = Math.cos(state.yaw);
   const sp = Math.sin(state.pitch), cp = Math.cos(state.pitch);
-  const right = [cy, 0, -sy], down = [sy * sp, cp, cy * sp], forward = cross(right, down);
+  const right = [cy, 0, -sy], down = [sy * sp, cp, cy * sp];
+  return { right, down, forward: cross(right, down) };
+}
+
+function makeFocusProject(item, index, w, h, { right, down, forward }) {
+  const target = item.positions[index];
+  const extent = Math.max(2.7, ...item.positions.map((p) => norm(sub(p, target))));
+  const distance = Math.max(3.3, 1.3 * extent) / state.zoom;
   const focal = Math.min(w, h) * 0.95;
   return (point) => {
     const delta = sub(point, target);
@@ -200,23 +198,94 @@ function makeOrbitProject(item, mode, w, h, index) {
   };
 }
 
-function drawFrustum(ctx, item, project) {
-  const [w, h] = data.frame_size;
+function cameraFrustum(item) {
+  const [width, height] = data.frame_size;
   const origin = [0, 0, 0];
-  const depth = clamp(item.positions[0][2] * 0.22, 1, 14);
-  const corners = [[0, 0], [w, 0], [w, h], [0, h]].map((p) => [
+  // Draw the image bounds at a fixed depth beyond the entire forecast.
+  const farthest = Math.max(...item.positions.map((point) => point[2]));
+  const depth = farthest + Math.max(1, 0.12 * farthest);
+  const corners = [[0, 0], [width, 0], [width, height], [0, height]].map((p) => [
     depth * (p[0] - item.principal_point[0]) / item.focal[0],
     depth * (p[1] - item.principal_point[1]) / item.focal[1], depth
   ]);
-  path(ctx, [...corners, corners[0]].map(project), colors.faint);
-  for (const corner of corners) path(ctx, [origin, corner].map(project), colors.faint);
-  const point = project(origin);
-  if (point) {
-    marker(ctx, point, colors.history);
-    ctx.font = "12px system-ui";
-    ctx.fillStyle = colors.history;
-    ctx.fillText("Event camera", point[0] + 8, point[1] + 3);
+  return { origin, corners, axisEnd: [0, 0, depth] };
+}
+
+function makeOverviewProject(frustum, positions, w, h, { right, down, forward }, perspective) {
+  const points = [frustum.origin, ...frustum.corners, ...positions];
+  const center = mul(frustum.axisEnd, 0.5);
+  const radius = Math.max(...points.map((point) => norm(sub(point, center))));
+  // Fit the whole frustum in either projection. Zoom changes the framing
+  // without moving the perspective eye inside the frustum.
+  const distance = 1.65 * radius;
+  const eye = sub(center, mul(forward, distance));
+  const viewPoint = (point) => {
+    const offset = sub(point, center);
+    const depth = perspective ? distance + dot(offset, forward) : 1;
+    return [dot(offset, right) / depth, dot(offset, down) / depth];
+  };
+  const projected = points.map(viewPoint);
+  const xs = projected.map(([x]) => x), ys = projected.map(([, y]) => y);
+  const xMin = Math.min(...xs), xMax = Math.max(...xs);
+  const yMin = Math.min(...ys), yMax = Math.max(...ys);
+  const xCenter = (xMin + xMax) / 2, yCenter = (yMin + yMax) / 2;
+  const padX = Math.min(46, w * 0.16), padY = Math.min(39, h * 0.17);
+  const fit = Math.min((w - 2 * padX) / (xMax - xMin), (h - 2 * padY) / (yMax - yMin));
+  const scale = fit * state.zoom;
+  return {
+    project: (point) => {
+      const [x, y] = viewPoint(point);
+      return [w / 2 + scale * (x - xCenter), h / 2 + scale * (y - yCenter)];
+    },
+    viewDirection: perspective ? sub(frustum.origin, eye) : forward,
+  };
+}
+
+function fillFace(ctx, points, color) {
+  ctx.beginPath();
+  ctx.moveTo(...points[0]);
+  for (const point of points.slice(1)) ctx.lineTo(...point);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+function drawFrustum(ctx, frustum, project, viewDirection, target) {
+  const { origin, corners, axisEnd } = frustum;
+  const eye = project(origin);
+  const plane = corners.map(project);
+  const visibleSides = corners.map((corner, i) => (
+    dot(cross(corner, corners[(i + 1) % corners.length]), viewDirection) > 0
+  ));
+
+  fillFace(ctx, plane, "#9faef31a");
+  for (let i = 0; i < plane.length; i++) {
+    if (visibleSides[i]) fillFace(ctx, [eye, plane[i], plane[(i + 1) % plane.length]], "#9faef311");
   }
+  for (let i = 0; i < plane.length; i++) {
+    const visible = visibleSides[i] || visibleSides[(i + plane.length - 1) % plane.length];
+    path(ctx, [eye, plane[i]], visible ? "#9faef39e" : "#9faef34d", 1, visible ? [] : [3, 5]);
+  }
+  path(ctx, [...plane, plane[0]], colors.frustum, 1.6);
+  path(ctx, [eye, project(axisEnd)], colors.frustum, 1.4, [6, 4]);
+  const tick = (corners[1][0] - corners[0][0]) * 0.025;
+  for (const axis of [[tick, 0, 0], [0, tick, 0]]) {
+    path(ctx, [sub(axisEnd, axis), add(axisEnd, axis)].map(project), colors.frustum, 1.4);
+  }
+  path(ctx, [eye, project(target)], "#5ee8cfa3", 1.4, [3, 4]);
+}
+
+function orbitLabel(ctx, text, point, color, w, h, dy) {
+  if (point[0] < 0 || point[0] > w || point[1] < 0 || point[1] > h) return;
+  ctx.font = "600 12px system-ui";
+  ctx.textBaseline = "middle";
+  const x = clamp(point[0] + 9, 7, Math.max(7, w - ctx.measureText(text).width - 7));
+  const y = clamp(point[1] + dy, 10, h - 10);
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = "#0b1016";
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
 }
 
 function drawGrid(ctx, item, index, project) {
@@ -236,13 +305,34 @@ function drawOrbit() {
   const item = sample();
   const index = frame().index;
   const mode = $("view-mode").value;
-  const project = makeOrbitProject(item, mode, w, h, index);
-  if (mode === "overview") drawFrustum(ctx, item, project);
-  if (mode === "focus") drawGrid(ctx, item, index, project);
+  const basis = orbitBasis();
+  const frustum = mode === "overview" ? cameraFrustum(item) : null;
+  let project;
+  if (frustum) {
+    const perspective = $("orbit-projection").value === "perspective";
+    const overview = makeOverviewProject(frustum, item.positions, w, h, basis, perspective);
+    project = overview.project;
+    drawFrustum(ctx, frustum, project, overview.viewDirection, item.positions[index]);
+  } else if (mode === "focus") {
+    project = makeFocusProject(item, index, w, h, basis);
+    drawGrid(ctx, item, index, project);
+  } else {
+    const coords = cameraTransform(w, h, item, index);
+    project = (point) => coords.map(pixelProject(point, item));
+  }
   path(ctx, item.positions.map(project), "#5ee8cf78", 1.3, [5, 3]);
   path(ctx, item.positions.slice(0, index + 1).map(project), colors.pose, 1.9);
   marker(ctx, project(item.positions[0]), colors.history, 2.5);
   drawBody(ctx, item, index, project, true);
+  if (frustum) {
+    const eye = project(frustum.origin);
+    const target = project(item.positions[index]);
+    const topCorner = frustum.corners.map(project).reduce((top, corner) => corner[1] < top[1] ? corner : top);
+    marker(ctx, eye, colors.frustum, 4);
+    orbitLabel(ctx, "Event camera", eye, colors.frustum, w, h, 14);
+    orbitLabel(ctx, "Image bounds", topCorner, colors.frustum, w, h, -12);
+    orbitLabel(ctx, "UAV", target, colors.pose, w, h, 13);
+  }
 }
 
 function stop() {
@@ -267,7 +357,16 @@ function updateFrame() {
 }
 
 function resetView() {
-  Object.assign(state, { yaw: -0.75, pitch: 0.36, zoom: 1 });
+  const mode = $("view-mode").value;
+  const overview = mode === "overview";
+  Object.assign(state, { yaw: overview ? -1.08 : -0.75, pitch: overview ? 0.28 : 0.36, zoom: 1 });
+  orbitCanvas.classList.toggle("orbital", mode !== "camera");
+  $("orbit-projection").hidden = !overview;
+  $("orbit-status").textContent = {
+    overview: "The purple dashed line is the optical axis. The teal dashed line points to the UAV. Drag to orbit, scroll to zoom.",
+    focus: "Drag to orbit, scroll to zoom. The dashed arrow is scene up.",
+    camera: "View through the event camera using its focal length and principal point.",
+  }[mode];
   drawOrbit();
 }
 
@@ -315,6 +414,7 @@ $("rgb-kind").addEventListener("change", drawCamera);
 $("overlay").addEventListener("change", drawCamera);
 $("crop").addEventListener("change", updateFrame);
 $("view-mode").addEventListener("change", resetView);
+$("orbit-projection").addEventListener("change", drawOrbit);
 $("reset").addEventListener("click", resetView);
 orbitCanvas.addEventListener("pointerdown", (event) => {
   if ($("view-mode").value === "camera") return;

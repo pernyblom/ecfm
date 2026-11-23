@@ -32,8 +32,8 @@
     .viewhead h2{white-space:nowrap}
     .viewhead select,.viewhead label{font-size:13px}
     canvas{display:block;width:100%;height:clamp(225px,29vw,456px);background:#0b1016}
-    #orbit{touch-action:none;cursor:grab}
-    #orbit:active{cursor:grabbing}
+    #orbit.orbital{touch-action:none;cursor:grab}
+    #orbit.orbital:active{cursor:grabbing}
     .caption{padding:10px 12px;min-height:42px}
     .legend{padding:10px 0;color:var(--muted);font-size:13px}
     .legend span::before{content:"";display:inline-block;width:12px;height:2px;margin-right:6px;vertical-align:middle;background:currentColor}
@@ -81,13 +81,16 @@
           <h2>Estimated 3D pose</h2>
           <div class="controls">
             <select id="view-mode" aria-label="3D viewpoint">
-              <option value="focus">UAV orbit</option><option value="overview">Camera and UAV orbit</option><option value="camera">Camera projection</option>
+              <option value="overview">Camera and UAV</option><option value="focus">UAV orbit</option><option value="camera">Camera projection</option>
+            </select>
+            <select id="orbit-projection" aria-label="Overview projection">
+              <option value="perspective">Perspective</option><option value="orthographic">Orthographic</option>
             </select>
             <button id="reset" type="button">Reset view</button>
           </div>
         </div>
-        <canvas id="orbit" aria-label="Interactive 3D trajectory, ellipsoid and up direction">3D scene</canvas>
-        <p class="caption muted">Drag to orbit. Scroll to zoom. The dashed arrow is scene up.</p>
+        <canvas id="orbit" aria-label="Camera field of view and estimated 3D flight path" aria-describedby="orbit-status">3D scene</canvas>
+        <p id="orbit-status" class="caption muted"></p>
       </article>
     </div>
     <div class="legend"><span class="pose">Predicted shape, up and path</span><span class="target">Annotated box and path</span><span>Observed history</span></div>
