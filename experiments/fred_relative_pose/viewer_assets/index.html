@@ -14,7 +14,8 @@
     .muted,small{color:var(--muted)}
     .toolbar,.controls,.legend,.metrics{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
     .toolbar{margin-bottom:14px;padding:11px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
-    .toolbar label:first-child{display:flex;gap:8px;align-items:center;flex:1}
+    .toolbar label:first-child{display:flex;gap:8px;align-items:center;flex:1;min-width:0}
+    #example{flex:1;min-width:0;text-overflow:ellipsis}
     label{white-space:nowrap}
     button,select{color:var(--ink);background:#222d3b;border:1px solid #3b4b5e;border-radius:6px;padding:6px 9px;font:inherit}
     button:hover,select:hover{border-color:var(--pose)}
@@ -37,7 +38,8 @@
     .caption{padding:10px 12px;min-height:42px}
     .legend{padding:10px 0;color:var(--muted);font-size:13px}
     .legend span::before{content:"";display:inline-block;width:12px;height:2px;margin-right:6px;vertical-align:middle;background:currentColor}
-    .pose{color:var(--pose)} .target{color:var(--target)}
+    .pose{color:var(--pose)} .target{color:var(--target)} .truth{color:#f49dc1}
+    [hidden]{display:none!important} a{color:var(--pose)}
     .details{border-top:1px solid var(--line);margin-top:4px;padding-top:13px;display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
     .metrics{flex:1;gap:16px 25px}
     .metrics dt{color:var(--muted);font-size:12px}.metrics dd{margin:2px 0 0;font:14px ui-monospace,monospace}
@@ -52,7 +54,7 @@
 <body>
   <main>
     <header>
-      <div><h1>FRED relative pose</h1><p id="run" class="muted"></p></div>
+      <div><h1 id="title">FRED relative pose</h1><p id="run" class="muted"></p></div>
       <p id="scene" class="muted"></p>
     </header>
     <div class="toolbar">
@@ -78,7 +80,7 @@
       </article>
       <article>
         <div class="viewhead">
-          <h2>Estimated 3D pose</h2>
+          <h2 id="pose-heading">Estimated 3D pose</h2>
           <div class="controls">
             <select id="view-mode" aria-label="3D viewpoint">
               <option value="overview">Camera and UAV</option><option value="focus">UAV orbit</option><option value="camera">Camera projection</option>
@@ -93,7 +95,7 @@
         <p id="orbit-status" class="caption muted"></p>
       </article>
     </div>
-    <div class="legend"><span class="pose">Predicted shape, up and path</span><span class="target">Annotated box and path</span><span>Observed history</span></div>
+    <div class="legend"><span class="pose">Predicted shape, up and path</span><span class="target">Annotated box and path</span><span>Observed history</span><span id="truth-legend" class="truth" hidden>Simulator position, up and path</span></div>
     <div class="details">
       <dl class="metrics">
         <div><dt>Position x, y, z (body diameters)</dt><dd id="position"></dd></div>
@@ -105,10 +107,12 @@
         <div><dt>Specific thrust (diameters/s²)</dt><dd id="thrust"></dd></div>
         <div><dt>Mean / final center error</dt><dd id="error"></dd></div>
         <div><dt>Intrinsics fx, fy / cx, cy (px)</dt><dd id="intrinsics"></dd></div>
+        <div id="truth-metric" hidden><dt>3D position / up error</dt><dd id="truth-error"></dd></div>
       </dl>
       <figure id="event-figure"><img id="event-image" alt="Summed event cutout"><figcaption id="event-label">Event cutout at anchor</figcaption></figure>
     </div>
-    <p class="notes muted">Axes are right, down and forward from the event camera. Up rotates at the estimated angular velocity during each rollout. Projected poses appear on aligned RGB. Original RGB shows the independent RGB annotation when available. FRED's padded RGB has approximate registration and separate timestamps.</p>
+    <p id="notes" class="notes muted">Axes are right, down and forward from the event camera. Up rotates at the estimated angular velocity during each rollout. Projected poses appear on aligned RGB. Original RGB shows the independent RGB annotation when available. FRED's padded RGB has approximate registration and separate timestamps.</p>
+    <p class="notes" id="box-comparison" hidden><a href="box_comparison.png">Compare synthetic and FRED boxes</a></p>
   </main>
   <script src="data.js"></script>
   <script src="viewer.js"></script>

@@ -281,6 +281,139 @@ Values are center ADE / FDE in native sensor pixels. The original and generated 
 
 The published event-frame and CSTR models report 28.62 / 61.96 px and 28.84 / 62.50 px at 800 ms. The script-expanded model with box history gives 28.42 / 66.36 px across the combined test cohort and 31.64 / 72.86 px on original tracks. The publication uses horizon-specific training and a different set of eligible test windows. [Residual Kalman Dynamics, Table 1](https://arxiv.org/html/2609.00839v1#S4.T1)
 
+## Synthetic physical-state audit
+
+The audit tests the two frozen conversion-script checkpoints from the canonical comparison above. Each checkpoint gets one 64 × 64 event crop from the trailing 100 ms. The checkpoint with box history also gets 12 boxes at 30 Hz. The anchor-only checkpoint uses the current box to center the crop and initialize position. Neither uses a history of learned poses.
+
+The scenario generator uses `uav_control` at `718a1d4` to render the native synchronized events, RGB, camera pose, rotor speeds, and target trajectory. There are four calibrated pinhole views with horizontal fields of view of 34°, 41°, 57°, and 73° and varying offsets, pitch, and roll. The nominal event source render rate is 5,000 Hz, with deterministic timing jitter and 30 Hz instantaneous RGB labels. The primary cases use the standard quad with visible spinning propellers and a static camera, covering hover, yaw in place, lateral and axial reversals, vertical changes, and turns. The smaller racer, moving observer, and propellers-hidden control are reported separately. The visibility intervention retains the same physical rotor forces and uses the boxes from the paired rendered case.
+
+```powershell
+$simulator = 'C:/Users/perny/Documents/uav_control'
+$synthetic = 'D:/Datasets/UAVSimPoseValidation'
+$runs = 'outputs/fred_relative_pose/canonical_track_sources'
+$audit = 'outputs/fred_relative_pose/synthetic_audit'
+python -m experiments.fred_relative_pose.synthetic_scenarios --simulator $simulator --output $synthetic --capture --workers 4
+python -m experiments.fred_relative_pose.synthetic_audit --dataset $synthetic --checkpoint "$runs/script_with_history/best.pt" "$runs/script_anchor_only/best.pt" --output $audit
+python -m experiments.fred_relative_pose.plot_synthetic_audit --dataset $synthetic --output $audit --case lateral_wide lateral_tele lateral_near yaw_wide turn_wide_moving_camera
+```
+
+The audit scores only anchors with a valid history and 800 ms of visible future. Position, up, target velocity, acceleration, and tilt angular velocity are compared in camera right-down-forward axes. The primary scores convert metric quantities with the checkpoints' fixed 0.6 m reference diameter. The reported target velocity is inertial velocity expressed in the anchor camera axes. Specific thrust is total rotor thrust divided by mass and is computed from simulator RPM. Angular velocity excludes the component parallel to body up. The moving-camera case also scores translation-relative and rotating-camera velocity conventions separately. For projected forecasts it supplies the exact future camera poses as geometric inputs.
+
+The report separates frozen inference from controls that mask the event features, reverse time bins within each polarity, or replace measured height with the upright ellipsoid's aspect ratio. An oracle uses ellipsoid boxes made from exact simulated poses while keeping the original event crops. Other controls supply true position, true position and velocity, or the complete true state, and test both the checkpoint's drag and the simulator's drag. Projecting the exact future poses through the same ellipsoid gives a separate measure of the shape mismatch in pixel space. `report.json` contains all per-case and pooled scores. The per-case NPZ files hold per-anchor estimates and truth, and the plots project equal-length up axes into synchronized RGB.
+
+### Results on calibrated static views
+
+The main pool contains 1,273 overlapping windows from 13 clips and six motion programs. Both checkpoints localize the bearing to within 0.08° on average, with the target center supplied by the anchor box. Metric position and the other physical outputs show much larger errors.
+
+| Anchor-state error | Events and box history | Events and anchor box | Simple reference |
+| --- | ---: | ---: | ---: |
+| 3D position mean distance (m) | 6.96 | 6.29 | 5.18, box-geometry prior |
+| Camera-axis depth relative MAE | 43.8% | 39.8% | 33.7%, box-geometry prior |
+| Up-direction mean error (°) | 26.1 | 22.5 | 10.5, upright |
+| Up-direction error with true tilt ≥10° (°) | 24.1 | 24.3 | 20.1, upright |
+| Linear velocity vector RMSE (m/s) | 7.02 | 10.25 | 2.01, zero velocity |
+| Linear acceleration vector RMSE (m/s²) | 5.67 | 6.45 | 3.21, zero acceleration |
+| Tilt angular velocity vector RMSE (rad/s) | 0.90 | 1.05 | 0.61, zero angular velocity |
+| Specific thrust MAE (m/s²) | 1.10 | 1.69 | 1.06, hover thrust |
+
+| Rollout | 400 ms center ADE / FDE (px) | 800 ms center ADE / FDE (px) | 400 / 800 ms mIoU | 400 / 800 ms 3D FDE (m) |
+| --- | ---: | ---: | ---: | ---: |
+| Events and box history | 10.50 / 19.45 | 21.66 / 46.03 | 0.406 / 0.261 | 5.58 / 4.59 |
+| Events and anchor box | 9.87 / 17.63 | 21.10 / 49.38 | 0.411 / 0.278 | 4.23 / 3.53 |
+| Last-four linear extrapolation | 7.45 / 16.19 | 19.99 / 48.08 | 0.538 / 0.359 | |
+| True state, checkpoint dynamics | 2.45 / 5.30 | 8.39 / 25.21 | 0.504 / 0.415 | 0.07 / 0.34 |
+| True state, simulator drag | 1.86 / 3.83 | 7.92 / 27.53 | 0.508 / 0.422 | 0.04 / 0.34 |
+
+- **Geometry.** The median box height-to-width ratio was 0.32 in the synthetic pool and 0.67 in a separate sequence-balanced sample of 564 canonical FRED test windows. Replacing height with the calibrated upright ellipsoid's expected height reduced depth error to 8.4% with box history and 9.2% with the anchor box. Up errors fell to 12.0° and 13.2° overall. In the 618 tilted windows, the box-history variant with the shape correction reached 17.4° against 20.1° for upright. Simply fitting a global scale on the 57° camera left 25.8% and 24.7% depth error on the other camera setups. Exact future poses projected through the checkpoint's ellipsoid still gave 0.521 mIoU at 800 ms against simulator mesh boxes.
+- **Projection and motion.** Image-plane velocity RMSE was 66 and 71 px/s, compared with 148 px/s for zero velocity. The two checkpoints' 3D velocity errors were dominated by the camera-forward component. Supplying simulator position alone made image-center forecasts worse. Supplying both position and velocity lowered their 800 ms 3D endpoint errors to 0.97 and 0.85 m. The changes are consistent with range and velocity errors compensating in the projection.
+- **Event input.** In the anchor-only checkpoint, masking events raised 400/800 ms center ADE from 9.87/21.10 px to 22.80/39.05 px. Reversing the bins raised it to 45.51/81.32 px, with the spatial count maps held fixed. The FRED reference sample also showed a large increase with bin reversal, from 12.73/36.16 px to 69.32/127.62 px for the same checkpoint. In the paired lateral simulation, hiding the visible rotors reduced the event count from 1.19 million to 0.47 million and changed the estimated up direction by about 1.5° on average. The anchor-only 800 ms ADE increased from 19.15 to 22.06 px.
+- **View and size transfer.** The same lateral flight viewed from the 57° and 73° cameras produced world-frame up estimates that disagreed by 21–22°. The yaw-in-place 57° case produced up errors of 39.5° and 29.3° while the target stayed upright. With the smaller racer, the fixed reference geometry overestimated depth by about a factor of two in the tested approach.
+- **Moving observer.** The camera moved up to 3.36 m in the 99-window turn clip. Up errors were 24.0° and 22.3° against 19.4° for upright. At 800 ms, center ADE was 45.27 px with box history and 53.77 px with the anchor box, compared with 33.07 px for last-four extrapolation and 18.89 px for the rollout initialized at the true state. The moving camera pose entered the projection at each future step. The checkpoint received the anchor intrinsics and gravity direction.
+
+The raw checkpoints produced large metric flight-state errors in this suite. The event controls show that the network uses temporal structure for image forecasting. The physical ground-truth comparison covers the synthetic runs. The FRED sample checks input characteristics and image-space forecasts.
+
+### Interactive synthetic preview and native playback
+
+The synthetic exporter uses the same controls and 3D views as the FRED viewer. It shows each checkpoint's forecast alongside simulator position and up, the native annotation, the event cutout, and the synchronized instantaneous RGB. Moving clips use the exact camera pose at each frame for the RGB projection. The interactive 3D trajectories use the anchor camera frame. The box comparison uses the model's actual event-track annotations on nearby padded RGB for FRED and the native instantaneous target boxes for the simulator. Its crops use the same pixel scale. The 1,273 synthetic and 564 sequence-balanced canonical FRED anchor boxes have median widths of 56 and 43 px, median heights of 17 and 28 px, and median height-to-width ratios of 0.32 and 0.67.
+
+```powershell
+$dataset = 'D:/Datasets/UAVSimPoseValidation'
+$results = 'outputs/fred_relative_pose/synthetic_audit'
+$preview = 'outputs/fred_relative_pose/synthetic_preview'
+$runs = 'outputs/fred_relative_pose/canonical_track_sources'
+python -m experiments.fred_relative_pose.synthetic_box_comparison --dataset $dataset --audit $results --checkpoint "$runs/script_with_history/best.pt" --output "$preview/box_comparison.png"
+python -m experiments.fred_relative_pose.synthetic_viewer --dataset $dataset --checkpoint "$runs/script_with_history/best.pt" "$runs/script_anchor_only/best.pt" --output $preview --box-comparison "$preview/box_comparison.png"
+Start-Process "$preview/index.html"
+```
+
+For native polarity playback, run the simulator's own viewer from `uav_control`. `E` toggles events, `I` toggles RGB, `B` cycles annotation modes, `C` cycles annotation classes, and Space pauses. The `instant` box mode draws labels at the event playback cursor. For RGB-only box inspection, select `center` to use the box at the displayed RGB frame's exposure center. For these captures the RGB exposure is instantaneous. `F1` shows the full key list.
+
+```powershell
+Set-Location C:/Users/perny/Documents/uav_control
+.venv/Scripts/python.exe examples/visualize_synthetic_dataset.py D:/Datasets/UAVSimPoseValidation/captures/lateral_wide --speed 0.25 --accumulation-ms 8
+```
+
+### Diameter sweep and reversed event bins
+
+The diameter sweep replayed both frozen heads with 146 reference diameters from 0.05 to 1.50 m, recalculating gravity in diameter units and reprojecting both forecast horizons. Its 0.60 m replay matches the original audit. Changing diameter rescales metric position and velocity. It also changes the drag term in metric acceleration. The bearing, up vector, tilt angular velocity and metric specific thrust are invariant to this change.
+
+| Objective on the 13 static views | Box history | Anchor box |
+| --- | ---: | ---: |
+| Lowest 3D position error | 0.40 m (3.44 m error) | 0.41 m (3.26 m error) |
+| Lowest acceleration RMSE | 0.24 m (4.90 m/s²) | 0.20 m (4.61 m/s²) |
+| Lowest 800 ms 3D endpoint error | 0.48 m (3.21 m error) | 0.52 m (2.99 m error) |
+| Lowest 800 ms image center ADE | 0.74 m (21.48 px) | 0.86 m (20.71 px) |
+| Highest 800 ms box mIoU | 1.22 m (0.267) | 0.51 m (0.279) |
+
+The analytic velocity-only optima are 0.049 m and 0.019 m, giving 1.92 and 1.98 m/s RMSE against 2.01 m/s for zero motion. The fit is mostly shrinking velocity toward zero. On the wide views, an equal-weight compromise using seven errors relative to their 0.60 m values picked 0.36 m and 0.38 m. On the other views of the same motion programs, these diameters improved mean 3D position errors from 6.09 to 4.36 m and from 5.54 to 4.04 m, while 800 ms center ADE increased from 23.42 to 28.17 px and from 24.06 to 28.37 px. The smaller racer clip's position optimum is 0.30 m for both checkpoints. Different errors favor different diameters, and changing size alone leaves the attitude errors in place.
+
+The reversed-bin check flips the six temporal slices within each polarity of the 100 ms crop. It keeps each event count map, the summed spatial pattern, and the box inputs fixed. The large rise in forecast error shows sensitivity to how activity is ordered in time. Reversal also changes which activity appears closest to the anchor box and creates a sequence the model did not train on. The check measures sensitivity to ordered input and by itself cannot establish correct metric velocity, up, or use of rotor signatures.
+
+```powershell
+python -m experiments.fred_relative_pose.synthetic_diameter --dataset $dataset --audit $results --output "$results/diameter_sweep.json" --plot "$results/diameter_sweep.png"
+```
+
+### Faster, longer tracks with swept boxes
+
+The `fast-long` profile captures 12.8 seconds per clip, with periodic commands for lateral, vertical, axial, and turning flight. Camera distance and aim are chosen so each maneuver can stay visible across several passes. The original durations were 4.45 seconds. The camera still renders at 5,000 Hz and saves sharp RGB at 30 Hz. A postprocess unions the native high-rate projected boxes over the trailing 33.33 ms ending at each RGB timestamp. This matches the native swept-box operation while decoupling it from RGB blur. The dense labels, original RGB boxes, and RGB pixels remain available in the dataset. The native player’s `B` key includes the **swept** option.
+
+The paired evaluation requires both label types to be visible throughout each tracklet and at least 6 pixels in both dimensions at the anchor. Each model sees that run's label type in its box inputs and crop location. The audit scores projections against the corresponding annotations and separately scores projected 3D centers against the same true center of mass for both runs. It also reports `swept_projection_*` metrics for the union of consecutive predicted boxes, a two-endpoint approximation to the full 5 kHz label sweep. To measure box fluctuation, it reports the RMS second difference of log width and height over consecutive 30 Hz frames. For the reversed-bin check it also measures how often estimated image velocity has a positive dot product with the true direction when the projected speed is at least 100 px/s.
+
+A separate control uses 1,247 matched anchors from the original 13 static clips. The median clip's width and height fluctuation measures dropped by 93% and 83% with trailing sweeps. Relative depth error fell from 43.9% to 33.5% with box history and 40.0% to 30.7% with the anchor box. In the swept anchor-only run, image-velocity direction agreed with truth on 98.9% of moving anchors and on 0.6% after bin reversal. A short native capture with RGB shutter integration produced the exact same swept bounds for all 30 compared target and rotor boxes with full window coverage.
+
+```powershell
+$simulator = 'C:/Users/perny/Documents/uav_control'
+$dataset = 'D:/Datasets/UAVSimPoseValidationFast'
+$results = 'outputs/fred_relative_pose/synthetic_fast_long'
+$runs = 'outputs/fred_relative_pose/canonical_track_sources'
+$checkpoints = @("$runs/script_with_history/best.pt", "$runs/script_anchor_only/best.pt")
+python -m experiments.fred_relative_pose.synthetic_scenarios --simulator $simulator --output $dataset --profile fast-long --capture --workers 5
+python -m experiments.fred_relative_pose.synthetic_swept --dataset $dataset
+foreach ($mode in @('instant', 'swept')) {
+    python -m experiments.fred_relative_pose.synthetic_audit --dataset $dataset --checkpoint @checkpoints --box-mode $mode --paired-box-modes --output "$results/$mode"
+}
+python -m experiments.fred_relative_pose.synthetic_diameter --dataset $dataset --audit "$results/swept" --output "$results/diameter_sweep.json" --plot "$results/diameter_sweep.png"
+python -m experiments.fred_relative_pose.synthetic_box_comparison --dataset $dataset --audit "$results/swept" --checkpoint $checkpoints[0] --output "$results/preview/box_comparison.png"
+python -m experiments.fred_relative_pose.synthetic_viewer --dataset $dataset --checkpoint @checkpoints --box-mode swept --examples-per-case 3 --output "$results/preview" --box-comparison "$results/preview/box_comparison.png"
+```
+
+All ten clips provided 12.73 seconds of continuously usable labels and 3,448 matched evaluation anchors. The seven static standard-quad views supplied 2,436 of those anchors. For the same seven cases, median target speed increased from 2.08 to 3.86 m/s and the 95th percentile from 3.81 to 6.20 m/s. The swept labels reduced the median clip's width and height fluctuation measures by 86% and 87%.
+
+| Checkpoint and labels | Depth relative MAE | Up error (°) | Velocity RMSE (m/s) | 400 / 800 ms true-center ADE (px) | 800 ms 3D endpoint (m) | 800 ms box mIoU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Box history, instantaneous | 17.5% | 25.2 | 8.20 | 14.79 / 32.64 | 4.55 | 0.264 |
+| Box history, swept | 14.6% | 23.6 | 5.82 | 12.57 / 26.98 | 5.36 | 0.346 |
+| Anchor box, instantaneous | 16.7% | 27.2 | 16.40 | 16.52 / 45.71 | 5.93 | 0.233 |
+| Anchor box, swept | 13.6% | 26.4 | 11.49 | 16.83 / 47.54 | 6.69 | 0.287 |
+| Last-four extrapolation, instantaneous | | | | 12.02 / 36.85 | | 0.242 |
+| Last-four extrapolation, swept | | | | 13.09 / 38.07 | | 0.322 |
+
+The swept model mIoU uses the two-endpoint projected sweep. True-center ADE uses the projected 3D center of mass throughout. The zero-velocity reference scores 4.07 m/s, the upright reference scores 22.5°, and the rollout with the full true starting state ends 0.55 m from truth at 800 ms. On the moving-camera clip, swept-box 800 ms true-center ADE is 79.22 px with box history, 103.73 px with the anchor box, and 58.29 px for last-four extrapolation.
+
+On the 1,709 swept windows with true projected speed of at least 100 px/s, the anchor-only model agreed with the true direction on 96.1% of windows. Reversing the bins dropped agreement to 2.9%, and mean directional cosine moved from +0.878 to −0.881. The box-history model retained 79.0% agreement after reversal, compared with 98.7% in chronological order.
+
+In the new swept-box diameter sweep, minimum static position errors occur at 0.67 m with box history and 0.66 m with the anchor box, giving 2.46 m and 2.33 m mean 3D position error. Minimum 800 ms 3D endpoint errors occur at 0.76 m and 0.79 m, giving 3.82 m and 4.81 m. These are effective scales under the new box measurements and differ from the minima on the original instantaneous-box suite.
+
 ## Earlier fixed-up results
 
 ADE averages center distance over the forecast. FDE measures it at the last forecast step. Both use original 1280 × 720 sensor pixels.

@@ -4,7 +4,7 @@ const data = window.POSE_DATA;
 const $ = (id) => document.getElementById(id);
 const cameraCanvas = $("camera");
 const orbitCanvas = $("orbit");
-const colors = { pose: "#5ee8cf", target: "#ffc881", history: "#b7c8db", frustum: "#9faef3" };
+const colors = { pose: "#5ee8cf", target: "#ffc881", history: "#b7c8db", frustum: "#9faef3", truth: "#f49dc1" };
 const photos = new Map();
 const state = { example: 0, frame: 0, yaw: 0, pitch: 0, zoom: 1, drag: null, play: null };
 const add = (a, b) => a.map((x, i) => x + b[i]);
@@ -78,6 +78,11 @@ function pixelProject(p, item) {
   return item.focal.map((fx, i) => item.principal_point[i] + fx * p[i] / p[2]);
 }
 
+function frameProject(p, item) {
+  const camera = frame().camera;
+  return pixelProject(camera ? camera.basis.map((axis) => dot(sub(p, camera.origin), axis)) : p, item);
+}
+
 function cameraTransform(w, h, item, index, raw = false, rawBox = null) {
   const [fw, fh] = data.frame_size;
   let [left, top, width, height] = [0, 0, fw, fh];
@@ -122,6 +127,13 @@ function drawBody(ctx, item, index, project, detailed) {
   marker(ctx, project(center), colors.pose, 2.5);
 }
 
+function drawTruth(ctx, item, index, project) {
+  if (!item.truth_positions) return;
+  const center = item.truth_positions[index];
+  arrow(ctx, project(center), project(add(center, mul(item.truth_up[index], 1.15))), colors.truth);
+  marker(ctx, project(center), colors.truth, 2.5);
+}
+
 function box(ctx, xywh, coords, color, dash) {
   const [cx, cy, w, h] = xywh;
   const corners = [[cx - w / 2, cy - h / 2], [cx + w / 2, cy - h / 2], [cx + w / 2, cy + h / 2],
@@ -146,7 +158,7 @@ function drawCamera() {
   const item = sample();
   const show = frame();
   const kind = $("rgb-kind").value;
-  const raw = kind === "rgb";
+  const raw = kind !== "padded_rgb";
   const match = show[kind];
   const image = match ? imageFor(match.url) : null;
   const { map, left, top, width, height, scale, x, y } = cameraTransform(w, h, item, show.index, raw, match?.box_px);
@@ -171,7 +183,9 @@ function drawCamera() {
     path(ctx, item.projected_boxes_px.map(map), colors.pose, 1.7);
     box(ctx, item.target_boxes_px[show.index], map, colors.target, [4, 3]);
     box(ctx, item.projected_boxes_px[show.index], map, colors.pose, [2, 4]);
-    drawBody(ctx, item, show.index, (p) => map(pixelProject(p, item)), false);
+    const project = (p) => map(frameProject(p, item));
+    drawBody(ctx, item, show.index, project, false);
+    drawTruth(ctx, item, show.index, project);
   } else if (raw && match?.box_px && $("overlay").checked) {
     box(ctx, match.box_px, map, colors.target, [4, 4]);
   }
@@ -188,7 +202,7 @@ function orbitBasis() {
 
 function makeFocusProject(item, index, w, h, { right, down, forward }) {
   const target = item.positions[index];
-  const extent = Math.max(2.7, ...item.positions.map((p) => norm(sub(p, target))));
+  const extent = Math.max(2.7, ...[...item.positions, ...(item.truth_positions ?? [])].map((p) => norm(sub(p, target))));
   const distance = Math.max(3.3, 1.3 * extent) / state.zoom;
   const focal = Math.min(w, h) * 0.95;
   return (point) => {
@@ -202,7 +216,7 @@ function cameraFrustum(item) {
   const [width, height] = data.frame_size;
   const origin = [0, 0, 0];
   // Draw the image bounds at a fixed depth beyond the entire forecast.
-  const farthest = Math.max(...item.positions.map((point) => point[2]));
+  const farthest = Math.max(...[...item.positions, ...(item.truth_positions ?? [])].map((point) => point[2]));
   const depth = farthest + Math.max(1, 0.12 * farthest);
   const corners = [[0, 0], [width, 0], [width, height], [0, height]].map((p) => [
     depth * (p[0] - item.principal_point[0]) / item.focal[0],
@@ -310,7 +324,7 @@ function drawOrbit() {
   let project;
   if (frustum) {
     const perspective = $("orbit-projection").value === "perspective";
-    const overview = makeOverviewProject(frustum, item.positions, w, h, basis, perspective);
+    const overview = makeOverviewProject(frustum, [...item.positions, ...(item.truth_positions ?? [])], w, h, basis, perspective);
     project = overview.project;
     drawFrustum(ctx, frustum, project, overview.viewDirection, item.positions[index]);
   } else if (mode === "focus") {
@@ -318,18 +332,20 @@ function drawOrbit() {
     drawGrid(ctx, item, index, project);
   } else {
     const coords = cameraTransform(w, h, item, index);
-    project = (point) => coords.map(pixelProject(point, item));
+    project = (point) => coords.map(frameProject(point, item));
   }
+  if (item.truth_positions) path(ctx, item.truth_positions.map(project), colors.truth, 1.6, [4, 4]);
   path(ctx, item.positions.map(project), "#5ee8cf78", 1.3, [5, 3]);
   path(ctx, item.positions.slice(0, index + 1).map(project), colors.pose, 1.9);
   marker(ctx, project(item.positions[0]), colors.history, 2.5);
   drawBody(ctx, item, index, project, true);
+  drawTruth(ctx, item, index, project);
   if (frustum) {
     const eye = project(frustum.origin);
     const target = project(item.positions[index]);
     const topCorner = frustum.corners.map(project).reduce((top, corner) => corner[1] < top[1] ? corner : top);
     marker(ctx, eye, colors.frustum, 4);
-    orbitLabel(ctx, "Event camera", eye, colors.frustum, w, h, 14);
+    orbitLabel(ctx, frame().camera ? "Anchor camera" : "Event camera", eye, colors.frustum, w, h, 14);
     orbitLabel(ctx, "Image bounds", topCorner, colors.frustum, w, h, -12);
     orbitLabel(ctx, "UAV", target, colors.pose, w, h, 13);
   }
@@ -352,6 +368,11 @@ function updateFrame() {
   $("tilt").textContent = `${degrees(Math.acos(clamp(dot(up, item.gravity_up), -1, 1))).toFixed(1)}°`;
   $("velocity").textContent = format(item.velocity_over_time[index], 2);
   $("acceleration").textContent = format(item.acceleration_over_time[index], 2);
+  if (item.truth_positions) {
+    const meters = norm(sub(item.positions[index], item.truth_positions[index])) * item.diameter_m;
+    const tilt = degrees(Math.acos(clamp(dot(up, item.truth_up[index]), -1, 1)));
+    $("truth-error").textContent = `${meters.toFixed(2)} m / ${tilt.toFixed(1)}°`;
+  }
   drawCamera();
   drawOrbit();
 }
@@ -380,6 +401,7 @@ function updateExample() {
   $("thrust").textContent = item.specific_thrust.toFixed(2);
   $("error").textContent = `${item.ade_px.toFixed(1)} / ${item.fde_px.toFixed(1)} px`;
   $("intrinsics").textContent = `${format(item.focal, 0)} / ${format(item.principal_point, 0)}`;
+  $("truth-legend").hidden = $("truth-metric").hidden = !item.truth_positions;
   $("event-figure").hidden = !item.event_preview;
   if (item.event_preview) $("event-image").src = item.event_preview;
   $("event-label").textContent = `${data.event_window_ms} ms event cutout at anchor`;
@@ -397,10 +419,23 @@ function playNext() {
     Math.max(20, (next.time_s - current.time_s) * 1000));
 }
 
-$("run").textContent = `${data.split === "val" ? "Held-out sequences" : "Training sequences"} · ${data.forecast_ms} ms forecast · epoch ${data.epoch}`;
+$("run").textContent = data.run_label ?? `${data.split === "val" ? "Held-out sequences" : "Training sequences"} · ${data.forecast_ms} ms forecast · epoch ${data.epoch}`;
+if (data.title) document.title = $("title").textContent = data.title;
+if (data.notes) $("notes").textContent = data.notes;
+if (data.box_comparison) {
+  $("box-comparison").querySelector("a").href = data.box_comparison;
+  $("box-comparison").hidden = false;
+}
+if (data.title) {
+  $("pose-heading").textContent = "3D pose and simulator truth";
+  $("crop").checked = true;
+  $("rgb-kind").options[0].textContent = "RGB + forecast";
+  $("rgb-kind").options[1].textContent = data.box_mode === "swept" ? "RGB + swept box" : "RGB + native box";
+  if (data.box_mode === "swept") $("rgb-kind").add(new Option("RGB + instantaneous box", "instant_rgb"));
+}
 for (let i = 0; i < data.examples.length; i++) {
   const item = data.examples[i];
-  $("example").add(new Option(`Seq ${item.sequence} · Track ${item.track_id} · ${item.anchor_time_s.toFixed(2)} s`, i));
+  $("example").add(new Option(item.label ?? `Seq ${item.sequence} · Track ${item.track_id} · ${item.anchor_time_s.toFixed(2)} s`, i));
 }
 $("example").addEventListener("change", (event) => { state.example = Number(event.target.value); updateExample(); });
 $("time").addEventListener("input", (event) => { stop(); state.frame = Number(event.target.value); updateFrame(); });

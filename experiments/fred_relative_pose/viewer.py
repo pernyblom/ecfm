@@ -125,6 +125,14 @@ def save_event_preview(inputs: dict, output: Path, i: int) -> str | None:
     return path.relative_to(output).as_posix()
 
 
+def write_viewer(output: Path, payload: dict) -> Path:
+    (output / "data.js").write_text("window.POSE_DATA = " + json.dumps(payload, allow_nan=False) + ";\n", encoding="utf-8")
+    assets = Path(__file__).with_name("viewer_assets")
+    for name in ("index.html", "viewer.js"):
+        copyfile(assets / name, output / name)
+    return output / "index.html"
+
+
 @torch.inference_mode()
 def export(args) -> Path:
     torch.set_num_threads(2)
@@ -203,7 +211,6 @@ def export(args) -> Path:
                "history_ms": data["history_ms"], "forecast_ms": data["forecast_ms"],
                "event_window_ms": data.get("event_window_ms", data["history_ms"]),
                "body_half_height": model.half_height, "examples": examples}
-    (output / "data.js").write_text("window.POSE_DATA = " + json.dumps(payload, allow_nan=False) + ";\n", encoding="utf-8")
     state_export = {
         "axes": ["right", "down", "forward"],
         "length_unit": "assumed body diameter",
@@ -222,10 +229,7 @@ def export(args) -> Path:
         ],
     }
     (output / "flight_states.json").write_text(json.dumps(state_export, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    assets = Path(__file__).with_name("viewer_assets")
-    for name in ("index.html", "viewer.js"):
-        copyfile(assets / name, output / name)
-    return output / "index.html"
+    return write_viewer(output, payload)
 
 
 def main() -> None:
