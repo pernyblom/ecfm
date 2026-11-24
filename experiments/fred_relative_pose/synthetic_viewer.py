@@ -11,9 +11,9 @@ import numpy as np
 import torch
 
 from .model import RelativePoseModel, project_body
-from .synthetic_audit import FRAME, HISTORY, calibrated_focal, load_capture, make_crops, project_to_cameras
+from .synthetic_audit import FRAME, HISTORY, calibrated_focal, event_crop_windows, load_capture, project_to_cameras
 from .synthetic_swept import TARGET, sweep_projected_endpoints
-from .viewer import save_event_preview, write_viewer
+from .viewer import save_event_context, save_event_preview, write_viewer
 
 
 def native_instant_boxes(root: Path, manifest: dict) -> dict:
@@ -80,9 +80,18 @@ def export(args: argparse.Namespace) -> Path:
         n = min(args.examples_per_case, len(eligible))
         positions = np.linspace(0, len(eligible) - 1, n + 2)[1:-1].round().astype(int)
         anchors = np.asarray(eligible)[positions]
+        sensor_size = tuple(manifest["camera"]["image_size_px"])
+        event_views = []
         with np.load(root / manifest["events"]["path"]) as archive:
-            crops, _ = make_crops(archive[manifest["events"]["array"]], boxes[anchors], times[anchors],
-                                  tuple(manifest["camera"]["image_size_px"]), data)
+            crops = event_crop_windows(archive[manifest["events"]["array"]], boxes[anchors], times[anchors], sensor_size, data)
+            for k, (crop, full, window_us, _) in enumerate(crops):
+                number = len(examples) + k * len(models)
+                event_image = save_event_preview({"event_stack": crop}, output, number)
+                context = None
+                if data["representation_options"]["event_stack"].get("split_polarity"):
+                    context = save_event_context(full, boxes[anchors[k]], data["spatial_cutout"], FRAME,
+                                                 sensor_size, window_us, output, number)
+                event_views.append((crop, event_image, context))
         focal = calibrated_focal(manifest)
         for k, anchor in enumerate(anchors):
             history = anchor + np.arange(-HISTORY + 1, 1)
@@ -90,10 +99,9 @@ def export(args: argparse.Namespace) -> Path:
             query = tensor((times[indices] - times[anchor]) * 1e-9)[None]
             camera = {"center": tensor([FRAME]) * .5, "focal": tensor([[focal, focal]]),
                       "gravity_up": tensor(truth["gravity_up"][anchor:anchor+1])}
-            crop = {"event_stack": crops[k]}
-            event_image = save_event_preview(crop, output, len(examples))
+            crop, event_image, event_context = event_views[k]
             batch = {"past": tensor(boxes[history])[None], "past_time": tensor((times[history] - times[anchor]) * 1e-9)[None],
-                     "events": {"event_stack": crops[k:k+1].to(device)}}
+                     "events": {"event_stack": crop[None].to(device)}}
             target = boxes[indices] * pixels
             a_pos, a_rot = camera_pos[anchor], camera_rot[anchor]
             true_position = (truth["position_ned"][indices] - a_pos) @ a_rot
@@ -139,7 +147,7 @@ def export(args: argparse.Namespace) -> Path:
                     "velocity_over_time": trajectory.velocity[0].tolist(), "acceleration_over_time": trajectory.acceleration[0].tolist(),
                     "angular_velocity": state.angular_velocity[0].tolist(), "specific_thrust": float(state.thrust[0, 0]),
                     "gravity_up": camera["gravity_up"][0].tolist(), "truth_positions": (true_position / diameter).tolist(),
-                    "truth_up": true_up.tolist(), "event_preview": event_image,
+                    "truth_up": true_up.tolist(), "event_preview": event_image, "event_context": event_context,
                 })
         print(f"Exported {case}", flush=True)
     payload = {"title": "Synthetic UAV pose", "run_label": f"Frozen FRED checkpoints · {args.forecast_ms} ms forecast · {args.box_mode} boxes",

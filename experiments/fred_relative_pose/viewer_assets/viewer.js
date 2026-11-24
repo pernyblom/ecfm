@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id);
 const cameraCanvas = $("camera");
 const orbitCanvas = $("orbit");
 const colors = { pose: "#5ee8cf", target: "#ffc881", history: "#b7c8db", frustum: "#9faef3", truth: "#f49dc1" };
+const historyStyle = { foreground: "#f4f0ff", outline: "#171424" };
 const photos = new Map();
 const state = { example: 0, frame: 0, yaw: 0, pitch: 0, zoom: 1, drag: null, play: null };
 const add = (a, b) => a.map((x, i) => x + b[i]);
@@ -83,15 +84,21 @@ function frameProject(p, item) {
   return pixelProject(camera ? camera.basis.map((axis) => dot(sub(p, camera.origin), axis)) : p, item);
 }
 
-function cameraTransform(w, h, item, index, raw = false, rawBox = null) {
+function cameraTransform(w, h, item, index, raw = false, rawBox = null, include = []) {
   const [fw, fh] = data.frame_size;
   let [left, top, width, height] = [0, 0, fw, fh];
   if ($("crop").checked && (!raw || rawBox)) {
     const [cx, cy, bw, bh] = raw ? rawBox : item.target_boxes_px[index];
-    width = Math.min(fw, Math.max(110, bw * 4.7, bh * 4.7 * fw / fh));
+    const leftMost = Math.min(cx - bw/2, ...include.map(([x]) => x));
+    const rightMost = Math.max(cx + bw/2, ...include.map(([x]) => x));
+    const topMost = Math.min(cy - bh/2, ...include.map(([, y]) => y));
+    const bottomMost = Math.max(cy + bh/2, ...include.map(([, y]) => y));
+    const pad = 18;
+    width = Math.min(fw, Math.max(110, bw * 4.7, bh * 4.7 * fw / fh,
+      rightMost - leftMost + 2*pad, (bottomMost - topMost + 2*pad) * fw/fh));
     height = width * fh / fw;
-    left = clamp(cx - width / 2, 0, fw - width);
-    top = clamp(cy - height / 2, 0, fh - height);
+    left = clamp((leftMost + rightMost - width) / 2, 0, fw - width);
+    top = clamp((topMost + bottomMost - height) / 2, 0, fh - height);
   }
   const scale = Math.min(w / width, h / height);
   const x = (w - width * scale) / 2;
@@ -134,11 +141,23 @@ function drawTruth(ctx, item, index, project) {
   marker(ctx, project(center), colors.truth, 2.5);
 }
 
-function box(ctx, xywh, coords, color, dash) {
+function box(ctx, xywh, coords, color, dash, strokeWidth = 1.3) {
   const [cx, cy, w, h] = xywh;
   const corners = [[cx - w / 2, cy - h / 2], [cx + w / 2, cy - h / 2], [cx + w / 2, cy + h / 2],
     [cx - w / 2, cy + h / 2], [cx - w / 2, cy - h / 2]];
-  path(ctx, corners.map(coords), color, 1.3, dash);
+  path(ctx, corners.map(coords), color, strokeWidth, dash);
+}
+
+function drawHistory(ctx, history, map) {
+  const points = history.map(map);
+  path(ctx, points, historyStyle.outline, 5);
+  path(ctx, points, historyStyle.foreground, 2);
+  for (const p of points) {
+    marker(ctx, p, historyStyle.outline, 2.7);
+    marker(ctx, p, historyStyle.foreground, 1.5);
+  }
+  marker(ctx, points.at(-1), historyStyle.outline, 4.6);
+  marker(ctx, points.at(-1), historyStyle.foreground, 3);
 }
 
 function imageFor(url) {
@@ -161,7 +180,16 @@ function drawCamera() {
   const raw = kind !== "padded_rgb";
   const match = show[kind];
   const image = match ? imageFor(match.url) : null;
-  const { map, left, top, width, height, scale, x, y } = cameraTransform(w, h, item, show.index, raw, match?.box_px);
+  const registered = !raw || Boolean(item.truth_positions);
+  const overlay = $("overlay").checked;
+  const history = registered && overlay && $("history").checked ? (item.past_boxes_px ?? []) : [];
+  const footprint = registered && overlay && $("event-crop").checked ? item.event_context?.box_px : null;
+  const include = [...history];
+  if (footprint) {
+    const [cx, cy, bw, bh] = footprint;
+    include.push([cx - bw/2, cy - bh/2], [cx + bw/2, cy + bh/2]);
+  }
+  const { map, left, top, width, height, scale, x, y } = cameraTransform(w, h, item, show.index, raw, match?.box_px, include);
   ctx.save();
   ctx.beginPath();
   ctx.rect(x, y, width * scale, height * scale);
@@ -177,8 +205,7 @@ function drawCamera() {
   } else if (match) {
     status = image.complete ? "RGB image could not be loaded." : "Loading RGB image…";
   }
-  if (!raw && $("overlay").checked) {
-    path(ctx, item.past_boxes_px.map(map), colors.history, 1.3, [4, 5]);
+  if (!raw && overlay) {
     path(ctx, item.target_boxes_px.map(map), colors.target, 1.5, [4, 4]);
     path(ctx, item.projected_boxes_px.map(map), colors.pose, 1.7);
     box(ctx, item.target_boxes_px[show.index], map, colors.target, [4, 3]);
@@ -186,9 +213,14 @@ function drawCamera() {
     const project = (p) => map(frameProject(p, item));
     drawBody(ctx, item, show.index, project, false);
     drawTruth(ctx, item, show.index, project);
-  } else if (raw && match?.box_px && $("overlay").checked) {
+  } else if (raw && match?.box_px && overlay) {
     box(ctx, match.box_px, map, colors.target, [4, 4]);
   }
+  if (footprint) {
+    box(ctx, footprint, map, historyStyle.outline, [6, 4], 4.3);
+    box(ctx, footprint, map, historyStyle.foreground, [6, 4], 1.6);
+  }
+  if (history.length) drawHistory(ctx, history, map);
   ctx.restore();
   $("rgb-status").textContent = status;
 }
@@ -404,7 +436,14 @@ function updateExample() {
   $("truth-legend").hidden = $("truth-metric").hidden = !item.truth_positions;
   $("event-figure").hidden = !item.event_preview;
   if (item.event_preview) $("event-image").src = item.event_preview;
-  $("event-label").textContent = `${data.event_window_ms} ms event cutout at anchor`;
+  const context = item.event_context;
+  $("event-context-figure").hidden = $("event-crop-control").hidden = !context;
+  $("event-label").textContent = context ? `${context.crop_size.join(" × ")} model input` : `${data.event_window_ms} ms event cutout at anchor`;
+  if (context) {
+    $("event-context-image").src = context.url;
+    const duration = (context.window_us[1] - context.window_us[0]) / 1000;
+    $("event-context-label").textContent = `${duration} ms before anchor · ${context.sensor_extent.map(Math.round).join(" × ")} sensor px inside crop`;
+  }
   resetView();
   updateFrame();
 }
@@ -447,6 +486,8 @@ $("play").addEventListener("click", () => {
 });
 $("rgb-kind").addEventListener("change", drawCamera);
 $("overlay").addEventListener("change", drawCamera);
+$("history").addEventListener("change", drawCamera);
+$("event-crop").addEventListener("change", drawCamera);
 $("crop").addEventListener("change", updateFrame);
 $("view-mode").addEventListener("change", resetView);
 $("orbit-projection").addEventListener("change", drawOrbit);

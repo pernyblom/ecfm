@@ -15,6 +15,9 @@ from ecfm.utils.event_representations import render_event_tensor
 from experiments.kalman_ml_forecasting.data.track_dataset import _prepare_event_tensor
 from experiments.kalman_ml_forecasting.metrics import summarize_forecast_metrics
 from experiments.kalman_ml_forecasting.models.kalman_residual import last_four_constant_velocity_forecast
+from experiments.kalman_ml_forecasting.utils.config import (
+    resolve_representation_image_sizes, resolve_representation_source_image_sizes,
+)
 
 from .flight import FlightState, rollout_flight
 from .model import RelativePoseModel, project_body, project_points
@@ -93,13 +96,12 @@ def truth_from_rows(rows: list[dict], spec: dict) -> tuple[dict[str, np.ndarray]
     return truth, boxes, camera_position, camera_rotation
 
 
-def make_crops(events: np.ndarray, boxes: np.ndarray, times_ns: np.ndarray, frame: tuple[int, int],
-               data: dict) -> tuple[torch.Tensor, list[int]]:
+def event_crop_windows(events: np.ndarray, boxes: np.ndarray, times_ns: np.ndarray, frame: tuple[int, int], data: dict):
+    """Yield each model crop with the representation before cropping and its time bounds."""
     rep = "event_stack"
     window_us = round(data["event_window_ms"] * 1000)
-    source_size = tuple(data["image_sizes"][rep])
-    crop_size = tuple(data["spatial_cutout"]["size_px"])
-    crops, counts = [], []
+    source_size = resolve_representation_source_image_sizes(data)[rep]
+    crop_size = resolve_representation_image_sizes(data)[rep]
     event_t = events["t"].copy()
     if (event_t[1:] < event_t[:-1]).any():
         raise ValueError("Expected native events ordered by timestamp")
@@ -111,9 +113,17 @@ def make_crops(events: np.ndarray, boxes: np.ndarray, times_ns: np.ndarray, fram
         mini = np.stack([chunk[k] for k in ("x", "y", "t", "p")], axis=-1).astype(np.int64, copy=False)
         full = render_event_tensor(mini, rep, width=frame[0], height=frame[1], start_us=start, end_us=end,
                                    output_size=source_size, options=data["representation_options"][rep])
-        crops.append(_prepare_event_tensor(full, crop_size, source_size=source_size, rep=rep,
-                                           frame_size=FRAME, anchor_box=box, spatial_cutout=data["spatial_cutout"]))
-        counts.append(len(chunk))
+        crop = _prepare_event_tensor(full, crop_size, source_size=source_size, rep=rep,
+                                     frame_size=FRAME, anchor_box=box, spatial_cutout=data["spatial_cutout"])
+        yield crop, full, (int(start), int(end)), len(chunk)
+
+
+def make_crops(events: np.ndarray, boxes: np.ndarray, times_ns: np.ndarray, frame: tuple[int, int],
+               data: dict) -> tuple[torch.Tensor, list[int]]:
+    crops, counts = [], []
+    for crop, _, _, count in event_crop_windows(events, boxes, times_ns, frame, data):
+        crops.append(crop)
+        counts.append(count)
     return torch.stack(crops), counts
 
 

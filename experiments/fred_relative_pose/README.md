@@ -414,6 +414,14 @@ On the 1,709 swept windows with true projected speed of at least 100 px/s, the a
 
 In the new swept-box diameter sweep, minimum static position errors occur at 0.67 m with box history and 0.66 m with the anchor box, giving 2.46 m and 2.33 m mean 3D position error. Minimum 800 ms 3D endpoint errors occur at 0.76 m and 0.79 m, giving 3.82 m and 4.81 m. These are effective scales under the new box measurements and differ from the minima on the original instantaneous-box suite.
 
+#### Inspecting history and event crop coverage
+
+The viewer outlines the observed centers against the RGB and fits them into the zoom when **History** is enabled. The model input panel shows the actual crop summed over time and polarity. The adjacent panel shows a larger region of the same representation at the same display scale, with early events in blue, late events in amber, and the exact model crop outlined. **Event crop** draws its fixed anchor footprint on the RGB view.
+
+The synthetic and older FRED crop64/events100 checkpoints use events in `[anchor − 100 ms, anchor)`. Both render the event stack from 1280 × 720 sensor pixels at 640 × 360 and extract a fixed 64 × 64 crop, corresponding to 128 × 128 sensor pixels. Box history is a separate sequence of 12 observations. In the selected previews, the median anchor width was 84 px for FRED and 48 px for the fast synthetic clips. Comparing the last four displayed box centers, five of 31 FRED examples had a center outside the crop and zero of 30 synthetic examples did. The older FRED viewer ranks candidates partly by size and visibility. The synthetic exporter spaces its selections through each clip. These counts describe the displayed examples.
+
+Using the full-rate simulator annotations within the exact 100 ms windows, the instantaneous target boxes extended beyond the crop on only three of the 3,448 fast synthetic audit anchors when the crop was centered on the swept box. Centering on the instantaneous anchor box instead increased that to 271 of the same windows. The median anchor-center shift between the box modes was 3.3 sensor pixels. All target centers stayed inside in both modes. These checks track target geometry. The larger pane can also show background event activity outside the crop.
+
 ## Earlier fixed-up results
 
 ADE averages center distance over the forecast. FDE measures it at the last forecast step. Both use original 1280 × 720 sensor pixels.

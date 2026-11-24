@@ -12,10 +12,12 @@ from shutil import copyfile
 
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw
 from torch.utils.data import default_collate
 
 from ecfm.data.fred_dataset import FREDDataset, read_yolo
+from experiments.kalman_ml_forecasting.data.track_dataset import _crop_array_with_padding, _fixed_spatial_cutout_geometry
+from experiments.kalman_ml_forecasting.utils.config import resolve_spatial_cutout_config
 
 from .data import PoseTracklets, to_device
 from .model import RelativePoseModel
@@ -125,6 +127,43 @@ def save_event_preview(inputs: dict, output: Path, i: int) -> str | None:
     return path.relative_to(output).as_posix()
 
 
+def save_event_context(full: np.ndarray, anchor_box: np.ndarray, cutout_cfg: dict | None, frame_size: tuple[int, int],
+                       sensor_size: tuple[int, int], window_us: tuple[int, int], output: Path, i: int) -> dict | None:
+    """Show the same time bins beyond the exact fixed-pixel crop used by inference."""
+    height, width = full.shape[-2:]
+    cfg = resolve_spatial_cutout_config(cutout_cfg, "event_stack")
+    geometry = _fixed_spatial_cutout_geometry((width, height), rep="event_stack", anchor_box=anchor_box, cfg=cfg)
+    if geometry is None:
+        return None
+    left, top, w, h = geometry
+    pad_x, pad_y = w // 2, h // 2
+    region = _crop_array_with_padding(full.transpose(1, 2, 0), left=left - pad_x, top=top - pad_y,
+                                      width=w * 2, height=h * 2, fill=0.)
+    bins = region.shape[-1] // 2
+    counts = region[..., :bins] + region[..., bins:]
+    total = counts.sum(axis=-1, keepdims=True)
+    colors = np.array([[124., 165., 255.], [101., 235., 220.], [255., 191., 94.]])
+    palette = np.stack([np.interp(np.linspace(0, 1, bins), [0, .5, 1], colors[:, j]) for j in range(3)], axis=1)
+    bright = np.zeros_like(total)
+    if (active := total > 0).any():
+        bright = (total / np.percentile(total[active], 97)).clip(0, 1) ** .5
+    rgb = 14. + (counts @ (palette - 14.)) / total.clip(1.e-8, None) * bright
+    scale = 4
+    image = Image.fromarray(np.uint8(rgb.clip(0, 255))).resize((2*w*scale, 2*h*scale), Image.Resampling.NEAREST)
+    outline = (pad_x*scale, pad_y*scale, (pad_x+w)*scale-1, (pad_y+h)*scale-1)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle(outline, outline="#11151e", width=4)
+    draw.rectangle((outline[0]+1, outline[1]+1, outline[2]-1, outline[3]-1), outline="#e6eaff", width=2)
+    path = output / "images" / f"event_context_{i:03d}.png"
+    image.save(path)
+    to_frame = np.tile(np.asarray(frame_size) / [width, height], 2)
+    box_px = np.array([left + w/2, top + h/2, w, h]) * to_frame
+    sensor_extent = np.array([w, h]) * np.asarray(sensor_size) / [width, height]
+    return {"url": path.relative_to(output).as_posix(), "box_px": box_px.tolist(), "crop_size": [w, h],
+            "sensor_extent": sensor_extent.tolist(), "representation_size": [width, height],
+            "window_us": list(window_us)}
+
+
 def write_viewer(output: Path, payload: dict) -> Path:
     (output / "data.js").write_text("window.POSE_DATA = " + json.dumps(payload, allow_nan=False) + ";\n", encoding="utf-8")
     assets = Path(__file__).with_name("viewer_assets")
@@ -171,6 +210,17 @@ def export(args) -> Path:
     examples = []
     for i, index in enumerate(picks):
         sample = dataset[index]
+        event_context = None
+        if "event_stack" in sample["events"] and data.get("representation_options", {}).get("event_stack", {}).get("split_polarity"):
+            forecast = dataset.forecast
+            ref = forecast.samples[index]["input_paths"]["event_stack"]
+            if isinstance(ref, dict) and data.get("spatial_cutout"):
+                info = forecast._indexed_events().sequence_info[sample["folder"]]
+                end = int(ref["time_us"])
+                full = forecast._input_image("event_stack", ref)
+                event_context = save_event_context(full, sample["past"][-1].numpy(), data["spatial_cutout"],
+                                                   tuple(data["frame_size"]), (info["width"], info["height"]),
+                                                   (end - max(1, round(forecast.image_window_ms * 1000)), end), output, i)
         batch = to_device(default_collate([sample]), device)
         result = model(batch)
         rollout = result["rollout"]
@@ -205,6 +255,7 @@ def export(args) -> Path:
             "angular_velocity": result["angular_velocity"][0].cpu().tolist(), "specific_thrust": float(result["thrust"][0, 0]),
             "gravity_up": result["gravity_up"][0].cpu().tolist(), "focal": result["focal"][0].cpu().tolist(),
             "principal_point": result["center"][0].cpu().tolist(), "event_preview": save_event_preview(sample["events"], output, i),
+            "event_context": event_context,
         })
     payload = {"split": split, "epoch": checkpoint["epoch"], "frame_size": data["frame_size"],
                "rgb_offset_ms": args.rgb_offset_ms,

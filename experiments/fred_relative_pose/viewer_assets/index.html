@@ -39,13 +39,19 @@
     .legend{padding:10px 0;color:var(--muted);font-size:13px}
     .legend span::before{content:"";display:inline-block;width:12px;height:2px;margin-right:6px;vertical-align:middle;background:currentColor}
     .pose{color:var(--pose)} .target{color:var(--target)} .truth{color:#f49dc1}
+    .history{color:#f4f0ff}.legend .history::before{box-shadow:0 0 0 2px #444058}
     [hidden]{display:none!important} a{color:var(--pose)}
     .details{border-top:1px solid var(--line);margin-top:4px;padding-top:13px;display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
     .metrics{flex:1;gap:16px 25px}
     .metrics dt{color:var(--muted);font-size:12px}.metrics dd{margin:2px 0 0;font:14px ui-monospace,monospace}
-    figure{margin:0;display:flex;gap:10px;align-items:center;max-width:240px;font-size:13px}
-    figure[hidden]{display:none}
-    #event-image{width:70px;height:70px;image-rendering:pixelated;border:1px solid var(--line);background:#0b1016}
+    .event-inspection{--crop-display:min(24vw,112px);display:flex;align-items:start;gap:12px;flex-wrap:wrap;font-size:12px}
+    figure{margin:0}
+    .event-inspection img{display:block;image-rendering:pixelated;border:1px solid var(--line);background:#0b1016}
+    #event-image{width:var(--crop-display)}
+    #event-context-image{width:calc(2 * var(--crop-display))}
+    .event-inspection figcaption{margin-top:5px;max-width:calc(2 * var(--crop-display))}
+    .event-age{display:block;color:var(--muted);margin-top:3px}
+    .early{color:#7ca5ff}.late{color:#ffbf5e}
     .notes{font-size:13px;margin-top:14px;max-width:100ch}
     @media (max-width:880px){.views{grid-template-columns:1fr}canvas{height:clamp(225px,54vw,450px)}}
     @media (max-width:540px){.toolbar label:first-child{flex-basis:100%}.viewhead{align-items:start}.controls{gap:5px}.notes{font-size:12px}}
@@ -72,7 +78,9 @@
           <div class="controls">
             <select id="rgb-kind" aria-label="RGB source"><option value="padded_rgb">Aligned RGB</option><option value="rgb">Original RGB</option></select>
             <label><input id="overlay" type="checkbox" checked> Overlay</label>
+            <label><input id="history" type="checkbox" checked> History</label>
             <label><input id="crop" type="checkbox"> Zoom UAV</label>
+            <label id="event-crop-control" hidden><input id="event-crop" type="checkbox"> Event crop</label>
           </div>
         </div>
         <canvas id="camera" aria-label="RGB image with predicted UAV pose and measured boxes">RGB overlay</canvas>
@@ -95,7 +103,7 @@
         <p id="orbit-status" class="caption muted"></p>
       </article>
     </div>
-    <div class="legend"><span class="pose">Predicted shape, up and path</span><span class="target">Annotated box and path</span><span>Observed history</span><span id="truth-legend" class="truth" hidden>Simulator position, up and path</span></div>
+    <div class="legend"><span class="pose">Predicted shape, up and path</span><span class="target">Annotated box and path</span><span class="history">Observed history</span><span id="truth-legend" class="truth" hidden>Simulator position, up and path</span></div>
     <div class="details">
       <dl class="metrics">
         <div><dt>Position x, y, z (body diameters)</dt><dd id="position"></dd></div>
@@ -109,7 +117,13 @@
         <div><dt>Intrinsics fx, fy / cx, cy (px)</dt><dd id="intrinsics"></dd></div>
         <div id="truth-metric" hidden><dt>3D position / up error</dt><dd id="truth-error"></dd></div>
       </dl>
-      <figure id="event-figure"><img id="event-image" alt="Summed event cutout"><figcaption id="event-label">Event cutout at anchor</figcaption></figure>
+      <div class="event-inspection">
+        <figure id="event-figure"><img id="event-image" alt="Summed event cutout"><figcaption id="event-label">Event cutout at anchor</figcaption></figure>
+        <figure id="event-context-figure" hidden>
+          <img id="event-context-image" alt="Chronological event activity around the outlined model crop">
+          <figcaption><span id="event-context-label"></span><span class="event-age"><span class="early">Earlier</span> → <span class="late">later</span> · white outline is the crop</span></figcaption>
+        </figure>
+      </div>
     </div>
     <p id="notes" class="notes muted">Axes are right, down and forward from the event camera. Up rotates at the estimated angular velocity during each rollout. Projected poses appear on aligned RGB. Original RGB shows the independent RGB annotation when available. FRED's padded RGB has approximate registration and separate timestamps.</p>
     <p class="notes" id="box-comparison" hidden><a href="box_comparison.png">Compare synthetic and FRED boxes</a></p>
