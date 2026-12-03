@@ -48,6 +48,20 @@ FAST_CASES = [
 FAST_VIEWS = {**CAMERAS, "wide": (57., 16., -1., -.15, 0.), "tele": (34., 28., 2.2, 5.5, 8.),
               "near": (73., 11., 1.8, -3.2, -12.)}
 
+# Name, airframe, flight program, FOV, camera distance/offset/elevation/roll, backdrop.
+TRANSFER_CASES = (
+    ("compact_street", "quad_compact", "lateral", (49., 13., -1.5, -4., 5.), "urban"),
+    ("plus_sunset", "quad_plus", "axial", (37., 22., 3., 5., -4.), "sunset"),
+    ("heavy_meadow", "quad_heavy_lift", "lateral", (48., 29., -3., -9., 7.), "meadow"),
+    ("racer_pines", "quad_racer_5in", "turn", (72., 9., 1., -2., -9.), "trees"),
+    ("compact_courtyard", "quad_compact", "turn", (53., 13., 2., -2.5, 0.), "urban"),
+    ("plus_meadow", "quad_plus", "vertical", (60., 14.5, -2., -3.5, 6.), "meadow"),
+    ("heavy_industrial", "quad_heavy_lift", "turn", (39., 34., 5., 8., -6.), "urban"),
+    ("racer_sunset", "quad_racer_5in", "lateral", (45., 17., -1., -2.8, 11.), "sunset"),
+    ("compact_pines_up", "quad_compact", "axial", (55., 12., 1., -6.5, -7.), "trees"),
+    ("heavy_sunset_up", "quad_heavy_lift", "vertical", (49., 26., -3., -16., 5.), "sunset"),
+)
+
 
 def fast_commands(motion: str) -> list[tuple]:
     """Repeat bounded maneuvers instead of letting fast passes leave the frame."""
@@ -148,12 +162,71 @@ def generate(simulator: Path, output: Path, image_size: tuple[int, int], profile
     return paths
 
 
+def generate_transfer(simulator: Path, output: Path, image_size: tuple[int, int]) -> list[dict]:
+    """Change the actual airframe, optics, background and flight together per clip."""
+    scenarios = output / "scenarios"
+    scenarios.mkdir(parents=True, exist_ok=True)
+    assets = simulator / "assets"
+    specs = []
+    for i, (name, vehicle, motion, view, background) in enumerate(TRANSFER_CASES):
+        fov, forward, right, elevation, roll = view
+        altitude = max(13. if vehicle == "quad_heavy_lift" else 9., 2. - elevation)
+        base = simulator / "vehicles" / f"{vehicle}.yaml"
+        params = yaml.safe_load(base.read_text(encoding="utf-8"))["vehicle"]
+        terrain = "mountain_sunset" if background in ("sunset", "urban") else "nordic_meadow"
+        ground = [.34, .33, .29, 1] if background == "urban" else [.25, .31, .19, 1]
+        scene = [{"name": "ground", "type": "plane", "position_ned_m": [0, 0, .2],
+                  "size_m": [200, 200, .1], "color": ground}]
+        if background in ("urban", "trees"):
+            kinds = ("apartment", "warehouse", "apartment") if background == "urban" else ("oak", "pine", "oak")
+            for j, kind in enumerate(kinds):
+                scene.append({"name": f"background-{j}", "type": "model",
+                              "model": (assets / "procedural" / kind / f"{kind}.egg").as_posix(),
+                              "position_ned_m": [13 + 5*j, (-1+j)*10., 0.],
+                              "scale_m": [1.35, 1.35, 1.65 + .22*j], "rotation_deg": [0, 0, i*11+j*25]})
+        phase = math.radians(-24 + 9*i)
+        scale = .8 + .09 * (i % 5)
+        commands = [(t * (1. + .04 * (i % 4)),
+                     (scale*(x*math.cos(phase)-y*math.sin(phase)), scale*(x*math.sin(phase)+y*math.cos(phase)), z))
+                    for t, (x, y, z) in MOTIONS[motion]]
+        yaw = 23. + i*31.
+        pitch_deg = math.degrees(math.atan2(-elevation, math.hypot(forward, right)))
+        yaw_deg = math.degrees(math.atan2(-right, forward))
+        scenario = {"world": {"gravity_m_s2": 9.80665}, "simulation": {"dt": .002, "realtime_speed": 1.},
+                    "environment": {"type": "panorama", "texture": (assets / "environments" / f"{terrain}.png").as_posix(),
+                                    "rotation_deg": 17 + 27*i}, "scene": scene,
+                    "views": [{"name": "observer-camera", "type": "gimbal", "vehicle": "observer", "gimbal": "camera"}],
+                    "vehicles": [
+                        {"name": "observer", "vehicle_spec": (simulator / "vehicles/quad_x.yaml").as_posix(),
+                         "initial": {"position_ned_m": [-forward, right, -altitude-elevation]},
+                         "control": control(MOTIONS["hover"], 0.), "show_body": False, "show_propellers": False,
+                         "gimbal": {"name": "camera", "mount_position_body_m": [0, 0, 0], "image_size": list(image_size),
+                                    "fov_deg": fov, "attitude_deg": [roll, pitch_deg, yaw_deg],
+                                    "limits_deg": {"roll": [0, 0], "pitch": [0, 0], "yaw": [0, 0]}}},
+                        {"name": "target", "vehicle_spec": base.as_posix(), "show_propellers": True,
+                         "initial": {"position_ned_m": [0., 0., -altitude], "euler_deg": [0, 0, yaw]},
+                         "control": control(commands, yaw)},
+                    ]}
+        path = scenarios / f"{name}.yaml"
+        path.write_text(yaml.safe_dump(scenario, sort_keys=False), encoding="utf-8")
+        specs.append({"case": name, "camera": name, "motion": motion, "moving_camera": False, "propellers": True,
+                      "scenario": path.as_posix(), "vehicle": vehicle, "background": background,
+                      "mass_kg": params["mass_kg"], "drag_n_per_m_s": params.get("linear_drag_n_per_m_s", .08),
+                      "thrust_coeff": params["prop"]["thrust_coeff_n_per_rad2"],
+                      "nominal_span_m": 2 * (params["arm_length_m"] + params["prop"]["blade_length_m"]),
+                      "fov_deg": fov, "image_size": list(image_size), "start_s": .65, "duration_s": 4.2,
+                      "source_rate_hz": 5000, "event_threshold": [.16, .19, .23, .26][i % 4],
+                      "threshold_std": [.0, .018, .029][i % 3], "profile": "transfer"})
+    (output / "suite.json").write_text(json.dumps(specs, indent=2) + "\n", encoding="utf-8")
+    return specs
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--simulator", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--image-size", nargs=2, type=int, default=(1280, 720))
-    parser.add_argument("--profile", choices=("original", "fast-long"), default="original")
+    parser.add_argument("--profile", choices=("original", "fast-long", "transfer"), default="original")
     parser.add_argument("--capture", action="store_true")
     parser.add_argument("--case", nargs="+")
     parser.add_argument("--workers", type=int, default=1)
@@ -162,7 +235,8 @@ def main() -> None:
     if min(width, height) < 1 or width * 9 != height * 16:
         parser.error("Use a positive 16:9 capture size for the FRED model")
     simulator, output = args.simulator.resolve(), args.output.resolve()
-    specs = generate(simulator, output, tuple(args.image_size), args.profile)
+    specs = (generate_transfer(simulator, output, tuple(args.image_size)) if args.profile == "transfer"
+             else generate(simulator, output, tuple(args.image_size), args.profile))
     print(f"Wrote {len(specs)} scenarios", flush=True)
     if args.capture:
         picked = [spec for spec in specs if not args.case or spec["case"] in args.case]
@@ -199,6 +273,10 @@ def capture(simulator: Path, output: Path, spec: dict) -> tuple[str, int]:
                "--output-dir", str(destination), "--duration", str(spec["duration_s"]),
                "--start-offset", str(spec["start_s"]), "--source-rate", str(spec["source_rate_hz"]),
                "--rgb-rate", "30", "--source-time-jitter", ".13", "--no-motion-blur", "--occlusion-mode", "none"]
+    if "event_threshold" in spec:
+        threshold = str(spec["event_threshold"])
+        command.extend(("--positive-threshold", threshold, "--negative-threshold", threshold,
+                        "--threshold-std", str(spec["threshold_std"])))
     print(f"Capturing {name}", flush=True)
     with (output / "logs" / f"{name}.log").open("w", encoding="utf-8") as log:
         result = subprocess.run(command, cwd=simulator, stdout=log, stderr=subprocess.STDOUT, check=False)

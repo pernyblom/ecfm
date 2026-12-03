@@ -260,6 +260,8 @@ def tracklet_key(sample: dict) -> tuple[str, int, str]:
 
 
 def to_device(batch: dict, device: torch.device) -> dict:
+    fields = ("past", "future", "past_time", "future_time", "scene")
+    if "reference_diameter_m" in batch:
+        fields += ("reference_diameter_m",)
     return {"events": {rep: x.to(device, non_blocking=True) for rep, x in batch["events"].items()},
-            **{key: batch[key].to(device, non_blocking=True)
-               for key in ("past", "future", "past_time", "future_time", "scene")}}
+            **{key: batch[key].to(device, non_blocking=True) for key in fields}}

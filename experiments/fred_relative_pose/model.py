@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from experiments.kalman_ml_forecasting.utils.config import resolve_event_image_options
+from ecfm.utils.event_representations import resolve_representation_channels
 
 from .flight import FlightState, FlightTrajectory, rollout_flight
 
@@ -38,14 +38,22 @@ class SceneCameras(nn.Module):
         self.register_buffer("frame_size", torch.as_tensor(frame_size, dtype=torch.float32))
         self.offsets = nn.Parameter(torch.zeros(len(prior), 6))
         self.focal_prior = float(config["focal_prior_px"])
+        focal = torch.as_tensor(config.get("scene_focal_prior_px", [[self.focal_prior] * 2] * len(prior)), dtype=torch.float32)
+        center = torch.as_tensor(config.get("scene_center_prior_px", [(.5 * self.frame_size).tolist()] * len(prior)),
+                                 dtype=torch.float32)
+        if (focal.shape != (len(prior), 2) or center.shape != focal.shape or not torch.isfinite(center).all()
+                or not (focal > 0).all() or not torch.isfinite(focal).all()):
+            raise ValueError("Expected valid per-scene focal lengths and principal points")
+        self.register_buffer("focal_by_scene", focal, persistent=False)
+        self.register_buffer("center_fraction_by_scene", center / self.frame_size, persistent=False)
         self.focal_log_limit = float(config["focal_log_limit"])
         self.center_limit = float(config["principal_point_limit"])
         self.up_limit = math.tan(math.radians(float(config["up_prior_limit_deg"])))
 
     def forward(self, ids: torch.Tensor) -> dict[str, torch.Tensor]:
         offsets = self.offsets[ids]
-        focal = self.focal_prior * (self.focal_log_limit * offsets[:, :2].tanh()).exp()
-        center = self.frame_size * (0.5 + self.center_limit * offsets[:, 2:4].tanh())
+        focal = self.focal_by_scene[ids] * (self.focal_log_limit * offsets[:, :2].tanh()).exp()
+        center = self.frame_size * (self.center_fraction_by_scene[ids] + self.center_limit * offsets[:, 2:4].tanh())
         up = shifted_up(self.up_prior[ids], offsets[:, 4:6], self.up_limit)
         return {"focal": focal, "center": center, "gravity_up": up, "camera_offsets": offsets}
 
@@ -125,7 +133,7 @@ class RelativePoseModel(nn.Module):
             raise ValueError("Event dropout must be in [0, 1) and linear drag must be nonnegative")
         if not math.isfinite(self.angular_limit) or self.angular_limit < 0:
             raise ValueError("Angular speed limit must be finite and nonnegative")
-        channels = resolve_event_image_options(data)["representation_channels"]
+        channels = resolve_representation_channels(data)
         self.encoders = nn.ModuleDict({rep: EventEncoder(channels[rep]) for rep in data["representations"]}
                                       if model["use_events"] else {})
         box_dim = 4 + 3 * self.use_box_motion + 5 * self.history_steps * self.encode_box_history
@@ -148,10 +156,11 @@ class RelativePoseModel(nn.Module):
 
     def estimate_state(self, batch: dict, *, mask_events: bool = False) -> FlightState:
         """Infer the anchor state from past boxes, event cutouts, and scene IDs."""
-        return self._estimate_state(batch, self.cameras(batch["scene"]), mask_events)[0]
+        return self._estimate_state(batch, self._batch_camera(batch), mask_events)[0]
 
-    def propagate(self, state: FlightState, times_s: torch.Tensor, gravity_up: torch.Tensor) -> FlightTrajectory:
-        return rollout_flight(state, times_s, gravity_up, self.gravity, self.linear_drag)
+    def propagate(self, state: FlightState, times_s: torch.Tensor, gravity_up: torch.Tensor, *,
+                  gravity: torch.Tensor | None = None) -> FlightTrajectory:
+        return rollout_flight(state, times_s, gravity_up, self.gravity if gravity is None else gravity, self.linear_drag)
 
     def _estimate_state(self, batch: dict, camera: dict, mask_events: bool) -> tuple[FlightState, torch.Tensor]:
         return self._infer(batch, camera, mask_events)[:2]
@@ -220,9 +229,7 @@ class RelativePoseModel(nn.Module):
         past, times, events = batch["past"], batch["past_time"], batch.get("events", {})
         base = past[:, -1]
         if self.pose_history_head is None:
-            features, motion = self._box_features(past, times)
-            event_features = self._event_features(events, base, mask_events)
-            controls = self.head(torch.cat([*features, *event_features], dim=-1)).float()
+            motion, controls = self._single_crop_controls(past, times, events, mask_events)
             return self._decode_state(base, motion, controls, camera), controls, None
 
         batch_size, steps, _ = past.shape
@@ -234,6 +241,12 @@ class RelativePoseModel(nn.Module):
         ).map(lambda tensor: tensor.unflatten(0, (batch_size, steps)))
         state, controls = self._fuse_observations(past, times, camera, observations)
         return state, controls, observations
+
+    def _single_crop_controls(self, past, times, events, mask_events: bool = False):
+        features, motion = self._box_features(past, times)
+        event_features = self._event_features(events, past[:, -1], mask_events)
+        controls = self.head(torch.cat([*features, *event_features], dim=-1)).float()
+        return motion, controls
 
     def _decode_state(self, base: torch.Tensor, motion: torch.Tensor, controls: torch.Tensor,
                       camera: dict) -> FlightState:
@@ -257,7 +270,7 @@ class RelativePoseModel(nn.Module):
         range_rate = range_rate.clamp_min(-0.75 / self.range_guard_s)
         lateral = image_velocity * depth / camera["focal"]
         velocity = torch.cat((lateral, torch.zeros_like(depth)), dim=-1) + position * range_rate
-        thrust = self.gravity * (0.85 * controls[:, 8:9].tanh()).exp()
+        thrust = camera.get("gravity", self.gravity) * (0.85 * controls[:, 8:9].tanh()).exp()
         omega = torch.zeros_like(up)
         if self.angular_limit:
             right, forward = tangent_basis(up)
@@ -266,19 +279,29 @@ class RelativePoseModel(nn.Module):
             omega = self.angular_limit * (components[:, :1] * right + components[:, 1:] * forward)
         return FlightState(position, up, velocity, omega, thrust)
 
-    def forward(self, batch: dict, *, mask_events: bool = False) -> dict:
-        camera = self.cameras(batch["scene"])
+    def _batch_camera(self, batch: dict, camera: dict | None = None) -> dict:
+        camera = self.cameras(batch["scene"]) if camera is None else camera
+        if "reference_diameter_m" in batch:
+            if self.pose_history_head is not None:
+                raise ValueError("Per-sample diameter currently requires single-crop inference")
+            camera = {**camera, "gravity": 9.81 / batch["reference_diameter_m"].reshape(-1, 1)}
+        return camera
+
+    def forward(self, batch: dict, *, mask_events: bool = False, camera: dict | None = None) -> dict:
+        camera = self._batch_camera(batch, camera)
         state, controls, observations = self._infer(batch, camera, mask_events)
-        future = batch["future_time"]
+        result = self._rollout_state(state, controls, batch["future_time"], camera)
+        if observations is not None:
+            result["pose_history"] = observations
+        return result
+
+    def _rollout_state(self, state: FlightState, controls: torch.Tensor, future: torch.Tensor, camera: dict) -> dict:
         query = torch.cat((torch.zeros_like(future[:, :1]), future), dim=1)
-        trajectory = self.propagate(state, query, camera["gravity_up"])
+        trajectory = self.propagate(state, query, camera["gravity_up"], gravity=camera.get("gravity"))
         constant_velocity = state.position[:, None] + state.velocity[:, None] * query[..., None]
         boxes = project_body(trajectory.position, trajectory.up, camera, self.half_height)
-        result = {**camera, "state": state, "trajectory": trajectory, "position": state.position,
+        return {**camera, "state": state, "trajectory": trajectory, "position": state.position,
                 "velocity": state.velocity, "up": state.up, "angular_velocity": state.angular_velocity,
                 "acceleration": trajectory.acceleration[:, 0], "thrust": state.thrust,
                 "rollout": trajectory.position, "boxes_px": boxes, "controls": controls,
                 "cv_rollout": constant_velocity}
-        if observations is not None:
-            result["pose_history"] = observations
-        return result

@@ -48,7 +48,7 @@ def _rotate(state: FlightState, time: torch.Tensor) -> torch.Tensor:
 
 
 def rollout_flight(state: FlightState, times_s: torch.Tensor, gravity_up: torch.Tensor,
-                   gravity: float, linear_drag: float = 0.0) -> FlightTrajectory:
+                   gravity: float | torch.Tensor, linear_drag: float = 0.0) -> FlightTrajectory:
     """Propagate [B, T] elapsed times under constant rate, thrust and linear drag.
 
     Velocity obeys dv/dt = thrust * up(t) - gravity * gravity_up - drag * v.
@@ -56,7 +56,8 @@ def rollout_flight(state: FlightState, times_s: torch.Tensor, gravity_up: torch.
     rotation with four-point Gauss–Legendre quadrature over each query time.
     """
     time = times_s[..., None]
-    fixed_drive = (state.thrust * state.up - gravity * gravity_up)[:, None]
+    gravity_vector = (gravity * gravity_up)[:, None]
+    fixed_drive = (state.thrust * state.up)[:, None] - gravity_vector
     if linear_drag > 0:
         # Evaluate in terms of the dimensionless drag*time, using the series
         # for the second integral where subtracting expm1 loses precision.
@@ -83,5 +84,5 @@ def rollout_flight(state: FlightState, times_s: torch.Tensor, gravity_up: torch.
     position = (state.position[:, None] + state.velocity[:, None] * velocity_time + fixed_drive * drive_time
                 + time * (weights * position_kernel * force_delta).sum(dim=-2))
     up = _rotate(state, time)
-    acceleration = state.thrust[:, None] * up - gravity * gravity_up[:, None] - linear_drag * velocity
+    acceleration = state.thrust[:, None] * up - gravity_vector - linear_drag * velocity
     return FlightTrajectory(position, up, velocity, acceleration)

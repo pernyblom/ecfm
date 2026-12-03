@@ -422,6 +422,74 @@ The synthetic and older FRED crop64/events100 checkpoints use events in `[anchor
 
 Using the full-rate simulator annotations within the exact 100 ms windows, the instantaneous target boxes extended beyond the crop on only three of the 3,448 fast synthetic audit anchors when the crop was centered on the swept box. Centering on the instantaneous anchor box instead increased that to 271 of the same windows. The median anchor-center shift between the box modes was 3.3 sensor pixels. All target centers stayed inside in both modes. These checks track target geometry. The larger pane can also show background event activity outside the crop.
 
+## Synthetic-to-FRED transfer
+
+This experiment trains the original single-crop model from scratch with the same 2D box reprojection loss. The inputs are a 12-box history and one trailing 100 ms event stack in a 64 × 64 crop at 640 × 360 representation resolution. The rollout is trained at 400 ms. Synthetic target position, velocity, up and motor states are omitted from supervision. The inputs use native trailing 33.3 ms swept boxes with a small, fixed width and height padding per clip to vary the annotation footprint. Moving-camera and propellers-hidden controls are excluded. The same six held-out synthetic clips select every checkpoint. Entire motion programs within a capture suite are assigned to validation together, including their other camera views.
+
+Each synthetic clip starts with separate perturbed focal lengths, principal point, and camera up. The up prior is rotated by 4–22°, focal errors are uniformly drawn in log space over ±0.25, and principal point errors can reach ±36 px horizontally and ±24 px vertically. The assumed diameter ranges from 75–125% of the approximate rotor span. That diameter sets gravity in body-diameter units in both state decoding and rollout. The learned camera parameters start from those priors and are fitted only through the 2D loss. Held-out synthetic cameras use their perturbed priors.
+
+The pilot caps six clips at 96 windows each. The existing-data run uses all eligible training windows from the original and fast suites. The expanded run adds new clips with four simulator quad designs, different optics, viewing angles, sensor thresholds, maneuvers and backgrounds, including urban and tree scenes. The optimization schedule uses 18 epochs in every run, so a larger run also gets more gradient steps.
+
+FRED evaluation uses a fixed sample of up to 64 windows per sequence from the canonical training split. The same tracklets and actual future boxes score both 400 and 800 ms in native pixels. The synthetic checkpoints use common FRED priors with a 1000 px focal length, centered principal point, reviewed camera-up directions and a 0.60 m diameter. There is no FRED weight or camera fitting in these runs. The FRED-trained reference is also scored under those same camera priors, and under its fitted cameras as an in-domain reference with training overlap. The cached event crops, per-clip calibration and diameter draws, tracklet hashes, and best checkpoints are saved under `outputs/fred_relative_pose/synthetic_transfer`.
+
+```powershell
+$simulator = 'C:/Users/perny/Documents/uav_control'
+$newCaptures = 'D:/Datasets/UAVSimPoseTransfer'
+$run = 'outputs/fred_relative_pose/synthetic_transfer'
+$fred = 'outputs/fred_relative_pose/canonical_track_sources/script_with_history/best.pt'
+python -m experiments.fred_relative_pose.synthetic_scenarios --simulator $simulator --output $newCaptures --profile transfer --capture --workers 5
+python -m experiments.fred_relative_pose.synthetic_swept --dataset $newCaptures
+python -m experiments.fred_relative_pose.train_synthetic_transfer --scale pilot --cap 96 --output "$run/pilot"
+python -m experiments.fred_relative_pose.train_synthetic_transfer --scale existing --output "$run/existing"
+python -m experiments.fred_relative_pose.train_synthetic_transfer --scale expanded --output "$run/expanded"
+python -m experiments.fred_relative_pose.eval_synthetic_transfer --checkpoint "$run/pilot/best.pt" "$run/existing/best.pt" "$run/expanded/best.pt" --fred-reference $fred --output "$run/fred_comparison.json" --cap 64 --workers 4
+```
+
+### Transfer results
+
+All rows use the same 11,712 windows from 183 canonical training sequences. Sequence 119 had no eligible window. ADE and FDE measure box center error in native 1280 × 720 pixels.
+
+| Training source or baseline | Synthetic clips / windows | Synthetic validation ADE (px) | FRED 400 ms ADE / FDE (px) | FRED 800 ms ADE / FDE (px) | FRED 400 / 800 ms mIoU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Synthetic pilot | 6 / 565 | 5.85 | 18.70 / 38.19 | 48.14 / 120.31 | .436 / .278 |
+| Existing synthetic captures | 16 / 3,226 | 5.02 | 17.87 / 35.67 | 42.40 / 96.78 | .437 / .272 |
+| Expanded synthetic captures | 26 / 4,246 | 4.33 | 17.51 / 34.85 | 41.74 / 96.40 | .441 / .279 |
+| Last-four box extrapolation | | 3.06 | 18.72 / 37.11 | 43.16 / 95.71 | .437 / .293 |
+| FRED training overlap, shared camera priors | | | 10.57 / 20.15 | 25.94 / 62.92 | .556 / .382 |
+| FRED training overlap, fitted cameras | | | 10.36 / 19.62 | 25.38 / 61.75 | .586 / .403 |
+
+The expanded checkpoint covers five quadrotor designs across its training clips. Relative to the pilot, its FRED center ADE fell by 6.4% at 400 ms and 13.3% at 800 ms. Last-four extrapolation still had slightly lower 800 ms FDE and higher 800 ms box overlap. Masking the expanded model's event features raised its ADE to 18.67 px at 400 ms and 44.24 px at 800 ms. The full `fred_comparison.json` report includes box ADE and FDE, the masked controls, and the scoring tracklet hash.
+
+As a crop diagnostic, the median spatial coverage of nonzero event pixels was 9.0% across 183 FRED crops and 4.9% across 624 crops from the expanded synthetic training clips. The six synthetic validation clips also had slower image-plane motion than this FRED sample. Their median center displacement over the following 400 ms was 8.3 px, compared with 52.0 px on FRED.
+
+### Camera-only adaptation on FRED
+
+This run freezes the expanded synthetic checkpoint and replays its cached single-crop controls. The optimizer fits scene-specific focal lengths and principal points, direction of gravity up, or both. It uses the original 400 ms box reprojection loss and camera priors, with the target diameter fixed at 0.60 m. The fitted cameras feed both the state decoder and the projection. Every tensor in the synthetic checkpoint is checked for exact equality after fitting.
+
+The earlier scene-stratified split within the canonical FRED training split supplies 9,152 fitting windows across 143 sequences and 33 scenes, and 2,560 held-out windows across 40 separate sequences and 26 of those scenes. All comparisons use the same held-out tracklets and native 1280 × 720 pixels. The FRED-trained reference used the fitting sequences to train and the held-out sequences to select its checkpoint.
+
+| Held-out method | 400 ms center ADE / FDE (px) | 800 ms center ADE / FDE (px) | 400 / 800 ms mIoU |
+| --- | ---: | ---: | ---: |
+| Synthetic model, original camera priors | 17.09 / 34.27 | 40.80 / 94.06 | .433 / .271 |
+| Synthetic model, fit intrinsics only | 17.09 / 34.30 | 40.90 / 94.46 | .449 / .279 |
+| Synthetic model, fit camera up only | 17.07 / 34.24 | 40.79 / 94.09 | .446 / .278 |
+| Synthetic model, fit intrinsics and up | 17.03 / 34.15 | 40.70 / 93.95 | .450 / .280 |
+| Synthetic model, swap in jointly trained FRED cameras | 17.03 / 34.11 | 40.57 / 93.38 | .446 / .280 |
+| Last-four box extrapolation | 17.80 / 35.55 | 41.41 / 92.69 | .444 / .305 |
+| FRED-trained reference | 10.81 / 20.91 | 25.92 / 61.66 | .572 / .389 |
+
+Fitting intrinsics and up lowered held-out full-box ADE from 23.52 to 21.21 px at 400 ms and from 46.59 to 44.74 px at 800 ms. Center ADE changed by only 0.05 and 0.10 px. The pooled center gains came from `lecture_ceiling`, where ADE fell by 2.80 and 10.06 px. In the other 25 scenes combined, center ADE increased by 0.02 and 0.15 px, respectively.
+
+Within this model, adjusting cameras explains part of the box error and little of the center-forecast gap to FRED training. The fitted values are effective projection parameters. Box reprojection alone leaves lens calibration, camera orientation, and biases in the model's inferred depth, tilt and motion entangled. For example, 11 scenes approached the 25° adjustment limit when only up could move. Independently measured camera parameters or 3D target tracks would be needed to quantify physical calibration error.
+
+```powershell
+$run = 'outputs/fred_relative_pose/synthetic_transfer'
+$fred = 'outputs/fred_relative_pose/canonical_track_sources/script_with_history/best.pt'
+python -m experiments.fred_relative_pose.calibrate_synthetic_transfer --checkpoint "$run/expanded/best.pt" --fred-reference $fred --output "$run/camera_only"
+```
+
+`results.json` contains the fitting and held-out metrics overall and per scene. `cameras.json` lists fitted parameters in pixel and camera coordinates. `camera_calibration.pt` contains the scene map, the source checkpoint hash, and the camera states. It can be loaded into `SceneCameras` and passed to the frozen model through its `camera` argument.
+
 ## Earlier fixed-up results
 
 ADE averages center distance over the forecast. FDE measures it at the last forecast step. Both use original 1280 × 720 sensor pixels.

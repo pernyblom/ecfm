@@ -203,6 +203,13 @@ def train(config: dict) -> None:
     unseen = val_data.count_by_scene.keys() - train_data.count_by_scene.keys()
     if unseen:
         raise ValueError(f"Validation scenes lack usable training tracklets: {sorted(unseen)}")
+    fit(config, scenes, splits, train_data, val_data, output, device)
+
+
+def fit(config: dict, scenes: dict, splits: dict, train_data, val_data, output: Path, device: torch.device) -> None:
+    settings = config["train"]
+    seed = int(settings["seed"])
+    history_path = output / "metrics.jsonl"
     splits["tracklets_by_sequence"] = {"train": train_data.count_by_folder, "val": val_data.count_by_folder}
     splits["tracklet_sha256"] = {"train": train_data.sample_digest, "val": val_data.sample_digest}
     write_json(output / "splits.json", splits)
