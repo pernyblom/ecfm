@@ -8,6 +8,8 @@ from torch import nn
 from experiments.object_detection.models.backbones import build_single_encoder, grid_split_from_rep_name
 from experiments.kalman_ml_forecasting.models.kalman_filter import ConfiguredBoxKalmanFilter
 
+from .event_stack_moments import EventStackMomentsEncoder, EventStackPositionEncoder
+
 
 def _fit_recent_velocity(
     past_boxes: torch.Tensor,
@@ -90,6 +92,19 @@ def _encoder_cfg_for_rep(
         return cfg
     cfg["cell_local_first_conv_grid"] = grid
     return cfg
+
+
+def _build_forecast_encoder(rep: str, cfg: Dict) -> nn.Module:
+    kind = str(cfg.get("type", "small_cnn")).lower()
+    if kind in {"event_stack_moments", "event_stack_position"} and rep != "event_stack":
+        raise ValueError(f"{kind} requires event_stack.")
+    if kind == "event_stack_moments":
+        return EventStackMomentsEncoder(int(cfg["in_channels"]), int(cfg.get("out_dim", 128)))
+    if kind == "event_stack_position":
+        if int(cfg["out_dim"]) != 2 * int(cfg["in_channels"]):
+            raise ValueError("event_stack_position returns two coordinates per channel.")
+        return EventStackPositionEncoder(int(cfg["in_channels"]))
+    return build_single_encoder(cfg)
 
 
 def _filter_state_indices(mode: str) -> list[int]:
@@ -194,9 +209,14 @@ class KalmanResidualForecaster(nn.Module):
         representation_sequences: Dict[str, Dict[str, int]] | None = None,
         temporal_aggregation_cfg: Dict | None = None,
         representation_channels: Dict[str, int] | None = None,
+        event_velocity_scale: Tuple[float, float] | None = None,
+        augment_event_amplitude: bool = False,
     ) -> None:
         super().__init__()
         self.representations = list(representations)
+        self.augment_event_amplitude = bool(augment_event_amplitude)
+        if self.augment_event_amplitude and "event_stack" not in self.representations:
+            raise ValueError("Event amplitude augmentation requires event_stack.")
         self.representation_channels = {
             rep: int((representation_channels or {}).get(rep, backbone_cfg.get('in_channels', 3)))
             for rep in self.representations
@@ -270,7 +290,8 @@ class KalmanResidualForecaster(nn.Module):
             )
         self.encoders = nn.ModuleDict(
             {
-                rep: build_single_encoder(
+                rep: _build_forecast_encoder(
+                    rep,
                     _encoder_cfg_for_rep(
                         dict(backbone_cfg, in_channels=self.representation_channels[rep]),
                         rep,
@@ -281,6 +302,14 @@ class KalmanResidualForecaster(nn.Module):
                 for rep in self.representations
             }
         )
+        self.event_velocity_scale = event_velocity_scale
+        self.event_velocity_gain = None
+        if event_velocity_scale is not None:
+            if (self.representations != ["event_stack"] or self.representation_sequences
+                    or self.representation_channels["event_stack"] != 3
+                    or not isinstance(self.encoders["event_stack"], EventStackPositionEncoder)):
+                raise ValueError("An event velocity update requires a single three-bin event-stack position encoder.")
+            self.event_velocity_gain = nn.Parameter(torch.zeros(2))
         per_rep_dim = int(backbone_cfg.get("out_dim", 128))
         temporal_cfg = dict(temporal_aggregation_cfg or {})
         temporal_type = str(temporal_cfg.get("type", "mean")).lower()
@@ -375,9 +404,13 @@ class KalmanResidualForecaster(nn.Module):
         inputs: Dict[str, torch.Tensor],
         filter_state: torch.Tensor | None = None,
         filter_cov: torch.Tensor | None = None,
+        event_position: torch.Tensor | None = None,
     ) -> torch.Tensor | None:
         enc = []
         for rep in self.representations:
+            if event_position is not None and rep == "event_stack":
+                enc.append(event_position)
+                continue
             value = inputs[rep]
             is_sequence = rep in self.representation_sequences
             if is_sequence:
@@ -452,6 +485,12 @@ class KalmanResidualForecaster(nn.Module):
         *,
         return_debug: bool = False,
     ):
+        if self.training and self.augment_event_amplitude:
+            stack = inputs["event_stack"]
+            # A bright pixel outside the crop can attenuate all three bins after full-frame normalization.
+            shape = (stack.shape[0],) + (1,) * (stack.ndim - 1)
+            gain = stack.new_empty(shape).uniform_(0., 1.6).clamp_(.05, 1.)
+            inputs = inputs | {"event_stack": stack * gain}
         filter_state = None
         filter_cov = None
         needs_filter = (
@@ -463,7 +502,11 @@ class KalmanResidualForecaster(nn.Module):
             filter_state, filter_cov = self.kalman_filter.filter_history(
                 past_boxes, past_times_s
             )
-        image_feat = self._image_features(inputs, filter_state, filter_cov)
+        event_position = None
+        if self.event_velocity_gain is not None:
+            stack = inputs["event_stack"]
+            event_position = self.encoders["event_stack"](stack).pooled
+        image_feat = self._image_features(inputs, filter_state, filter_cov, event_position)
         history_feat = (
             self._history_features(past_boxes, past_times_s)
             if self.history_feature_mode != "none"
@@ -478,6 +521,12 @@ class KalmanResidualForecaster(nn.Module):
             state = filter_state[:, :8]
         else:
             state = box_sequence_to_state(past_boxes, past_times_s)
+        if event_position is not None:
+            displacement = event_position[:, 4:] - event_position[:, :2]
+            velocity = displacement * state.new_tensor(self.event_velocity_scale)
+            supported = (stack[:, 0].flatten(1).amax(dim=1) > 0) & (stack[:, -1].flatten(1).amax(dim=1) > 0)
+            correction = self.event_velocity_gain.tanh() * (velocity - state[:, 4:6]) * supported[:, None]
+            state = torch.cat((state[:, :4], state[:, 4:6] + correction, state[:, 6:]), dim=-1)
         current_time = past_times_s[:, -1]
         preds: list[torch.Tensor] = []
         residuals: list[torch.Tensor] = []

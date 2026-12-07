@@ -178,6 +178,8 @@ def _build_dataset(
     else:
         decorrelation_cfg["_split_name"] = split
     box_augmentation_cfg = _box_augmentation_for_split(data_cfg, split)
+    anchor_file = data_cfg.get(f"{split}_anchor_file")
+    anchor_selection = json.loads(Path(anchor_file).read_text(encoding="utf-8")) if anchor_file else None
     return TrackKalmanForecastDataset(
         images_root=Path(data_cfg.get("images_root", data_cfg["labels_root"])),
         labels_root=Path(data_cfg["labels_root"]),
@@ -203,6 +205,7 @@ def _build_dataset(
         min_track_duration_ms=data_cfg.get("min_track_duration_ms"),
         max_tracks=data_cfg.get(f"max_tracks_{split}", data_cfg.get("max_tracks")),
         max_samples=max_samples,
+        anchor_selection=anchor_selection,
         seed=int(data_cfg.get("seed", 123)) + {"train": 0, "train_eval": 1, "val": 2, "test": 3}.get(split, 4),
         cache_dir=Path(data_cfg["cache_dir"]) if data_cfg.get("cache_dir") else None,
         filter_missing_representations=bool(data_cfg.get("filter_missing_representations", True)),
@@ -560,6 +563,8 @@ def main() -> None:
     cfg = load_config(args.config)
     _configure_output_logging(cfg, args.config)
     train_cfg = cfg["train"]
+    if train_cfg.get("seed") is not None:
+        torch.manual_seed(int(train_cfg["seed"]))
     eval_splits_each_epoch = list(train_cfg.get("eval_splits_each_epoch", ["val"]))
     best_metric_split = str(train_cfg.get("best_metric_split", "val"))
     best_metric = str(train_cfg.get("best_metric", "loss"))
@@ -578,6 +583,9 @@ def main() -> None:
     train_purpose = "Kalman baseline evaluation" if baseline_only else "optimizer updates"
     print(f"Building train dataset for {train_purpose}...")
     train_set = _build_dataset(cfg, "train", folders_override=train_folders_override)
+    train_window_limit = cfg["data"].get("max_samples_train")
+    if cfg["data"].get("train_anchor_file") and train_window_limit is not None and len(train_set) != train_window_limit:
+        raise ValueError(f"Loaded {len(train_set)} training windows from the anchor file, expected {train_window_limit}.")
     eval_sets = {}
     if "train_eval" in eval_splits_each_epoch:
         if train_eval_folders_override is not None:

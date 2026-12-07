@@ -1,0 +1,131 @@
+# FRED synthetic forecasting results
+
+The common benchmark has 2,400 forecast anchors from 19 usable real FRED folders. The folder split reserved 20% of the canonical training folders before fitting the synthetic motion prior. The real holdout served as the common comparison set throughout development. Each forecast has 12 history boxes and 24 future boxes. Event runs use the default three-channel `event_stack` over the trailing 100 ms.
+
+[Forecast error at all 24 steps](../../outputs/fred_synthetic_forecasting/forecast_error_curves.png)
+
+| Matched configuration | FRED-trained FDE (px) | Synthetic-trained FDE (px) |
+|---|---:|---:|
+| Box history, 12,000 training anchors | 80.89 | 85.42 |
+| Compact event residual | 78.06 | 81.24 |
+| ResNet18 event residual | 71.23 | 81.26 |
+| Three-model event ensemble, best synthetic combination | 71.54 | 77.77 |
+
+These are paired anchor-weighted means. The best synthetic ensemble uses the scale-calibrated peripheral ResNet18, the higher-diversity spatial encoder, and the stock compact model. Its **+6.22 px** gap has a 95% folder-bootstrap interval of **+3.06 to +9.50 px**. Removing events raised its FDE by **3.31 px** with a 95% interval of **+1.71 to +5.06 px**. [Final paired ensemble benchmark](../../outputs/fred_synthetic_forecasting/paired_ensembles_balanced.json)
+
+## Box history
+
+| Training source | Training anchors | Center ADE (px) | 800 ms center FDE (px) | Mean IoU |
+|---|---:|---:|---:|---:|
+| Real FRED | 12,000 | 37.36 | 80.99 | .3049 |
+| Synthetic simulated scenarios | 12,000 | 39.36 | 85.54 | .3023 |
+| Real FRED, larger training sample | 25,000 | 35.91 | 78.35 | .3113 |
+| Synthetic scenarios, larger training sample | 25,000 | 38.73 | 84.75 | .3018 |
+
+The matched 12,000-anchor synthetic run increased FDE by 5.6%. A separate paired calculation weighted every anchor equally and gave a +4.54 px gap with a 95% folder-bootstrap interval of +1.37 to +8.06 px. The standard study metrics average batches, so they differ slightly from the paired calculation. [Real box metrics](../../outputs/fred_synthetic_forecasting/real_boxes/metrics.jsonl), [Synthetic box transfer](../../outputs/fred_synthetic_forecasting/v3_box_transfer.json), [Paired box comparison](../../outputs/fred_synthetic_forecasting/paired_boxes.json), [Larger synthetic box run](../../outputs/fred_synthetic_forecasting/v3_box_extended_transfer.json)
+
+At 25,000 anchors, both checkpoints improved. The paired FDE gap was +6.47 px with a 95% interval of +4.37 to +9.30 px. [Larger matched box runs](../../outputs/fred_synthetic_forecasting/paired_boxes_extended.json)
+
+The synthetic and real training audits both have a median 35 × 28 px anchor box. Median 800 ms displacement is 112.0 px in the synthetic sample and 116.3 px in FRED. Median fitted acceleration magnitude is 200.5 versus 210.5 px/s². The calibrated synthetic labels still have more median frame-to-frame box curvature, at 5.97 versus 4.22 px. [Real training boxes](../../outputs/fred_synthetic_forecasting/audit_real_train_boxes.json), [Synthetic training boxes](../../outputs/fred_synthetic_forecasting/audit_synthetic_v3_train_boxes.json)
+
+A matched clean-track smoothing run reduced median curvature to **4.25 px** and reached **85.60 px** paired FDE, versus **85.42 px** for the original synthetic clean tracks. The generation option keeps the box widths and heights and edits the clean track centers. [Smoothed training box statistics](../../outputs/fred_synthetic_forecasting/audit_synthetic_mid_smooth_boxes.json), [Smoothed box comparison](../../outputs/fred_synthetic_forecasting/paired_mid_smooth_boxes.json)
+
+The independent-acceleration control changes the proposal distribution before checking visibility. This preserves realistic in-frame tracks and leaves a smaller position dependence.
+
+| Fitted acceleration correlation | FRED train | FRED-prior synthesis | Independent proposals |
+|---|---:|---:|---:|
+| Horizontal position with horizontal acceleration | −.384 | −.415 | −.125 |
+| Vertical position with vertical acceleration | −.234 | −.204 | −.085 |
+| Horizontal velocity with horizontal acceleration | −.335 | −.340 | −.049 |
+| Vertical velocity with vertical acceleration | −.427 | −.450 | +.007 |
+
+[Independent acceleration audit](../../outputs/fred_synthetic_forecasting/audit_independent_train_boxes.json)
+
+On the real validation anchors, the paired 12,000-anchor box runs scored **85.42 px FDE** with the FRED prior and **101.73 px** with independent acceleration proposals. [Paired independent-acceleration control](../../outputs/fred_synthetic_forecasting/paired_boxes_independent.json)
+
+## Initial event capture
+
+| Training source and model | Training anchors | Center ADE (px) | 800 ms center FDE (px) | Mean IoU |
+|---|---:|---:|---:|---:|
+| Real FRED, ResNet18 | 12,000 | 33.03 | 72.65 | .3333 |
+| Initial synthetic capture, ResNet18 | 12,000 | 49.00 | 113.16 | .2781 |
+| Real FRED, ResNet18 warm-started with real boxes | 12,000 | 32.29 | 71.45 | .3269 |
+| Initial synthetic capture, ResNet18 warm-started with synthetic boxes | 12,000 | 39.35 | 85.86 | .3012 |
+| Real FRED, compact CNN warm start | 12,000 | 35.07 | 78.07 | .3202 |
+| Fitted and retimed synthetic region pilot, compact CNN warm start | 3,300 | 38.69 | 84.57 | .3000 |
+
+The compact pilot mainly retained its box model's accuracy. Zeroing its real validation event input changed paired FDE from 84.64 to 84.72 px. The corresponding real-trained compact model gained 4.18 px from the input. [Initial synthetic event comparison](../../outputs/fred_synthetic_forecasting/paired_v3_warm_events.json), [Fitted-region compact pilot](../../outputs/fred_synthetic_forecasting/paired_v7_pilot_compact.json)
+
+## Higher-diversity event captures
+
+The first high-diversity export has 2,400 training and 450 validation scenes. A conventional ResNet18 trained on 12,000 synthetic anchors reached **95.08 px FDE** on the real validation split. Using the simulator's visible motion to pretrain the event encoder improved transfer. The fixed moments encoder reached **83.00 px FDE**, and a learned spatial encoder reached **80.52 px FDE**, both from 12,000 forecast anchors. [Standard event run](../../outputs/fred_synthetic_forecasting/v8_events_cold_transfer.json), [Moments encoder run](../../outputs/fred_synthetic_forecasting/v8_full_physical_transfer.json), [Spatial encoder run](../../outputs/fred_synthetic_forecasting/v8_positions_transfer.json)
+
+The paired comparison of the same spatial encoder trained on each source gave **78.07 px FDE** for real training and **80.56 px** for synthetic training. The **+2.48 px** gap had a 95% folder-bootstrap interval of **−0.08 to +5.44 px**. The spatial encoder's paired event gain was **0.66 px** for real training and **0.35 px** for synthetic training, with both intervals spanning zero. The same high-diversity synthetic data gave a **0.76 px** event gain for the different moments encoder (95% interval **+0.25 to +1.34 px**). The lower error of the spatial run includes the effect of training the complete residual model with that encoder. [Matched spatial encoders](../../outputs/fred_synthetic_forecasting/paired_positions_v8.json), [Paired moments encoder results](../../outputs/fred_synthetic_forecasting/paired_v8_full_events.json)
+
+| Calibrated stock-airframe event model | Center ADE (px) | 800 ms center FDE (px) |
+|---|---:|---:|
+| ResNet18, cold start | 41.15 | 90.29 |
+| ResNet18, box warm start | 36.99 | 82.78 |
+| Compact CNN, box warm start | 36.68 | 81.14 |
+| Learned spatial encoder, box warm start | 37.66 | 83.79 |
+
+The calibrated stock-airframe compact model's paired FDE was **81.24 px** versus **78.06 px** for real training. Zeroing its event input cost **1.02 px** with a 95% interval of **−1.29 to +3.51 px**. Its improvement was concentrated in larger and faster targets on this split. The real-trained compact model gained **5.94 px** on boxes 21–56 px wide. The synthetic compact model gained **0.16 px** in that same group and **2.62 px** beyond 56 px. [Paired compact runs](../../outputs/fred_synthetic_forecasting/paired_v10_compact.json), [Event gains by size and speed](../../outputs/fred_synthetic_forecasting/event_gain_subgroups.json)
+
+The calibrated synthetic ResNet18 used the event stream more strongly. Zeroing it increased paired FDE from **82.81 to 92.55 px**, a **9.74 px** increase with a 95% interval of **+4.94 to +16.21 px**. Preserving each pixel's total activity while reversing the three bins increased FDE by **23.33 px**. Keeping the target vicinity alone cost **0.43 px**. The box-only control that continued training on the same labels reached **82.22 px FDE**, and the matching real ResNet18 warm start reached **71.35 px**. The smaller synthetic model showed the stronger absolute result in this capture. [Paired ResNet18 runs](../../outputs/fred_synthetic_forecasting/paired_v10_resnet.json), [Synthetic ResNet18 event interventions](../../outputs/fred_synthetic_forecasting/event_content_v10_on_real.json), [Same-label box control](../../outputs/fred_synthetic_forecasting/v10_boxes_warm_transfer.json), [Matched real warm start](../../outputs/fred_synthetic_forecasting/real_events_warm_matched_transfer.json)
+
+Averaging the calibrated stock-airframe ResNet18 forecast and the first high-diversity spatial-encoder forecast gave **78.54 px** FDE. Averaging the corresponding real-trained architectures gave **71.01 px**. The paired gap was **7.54 px** with a 95% interval of **+4.77 to +11.11 px**. Zeroing the inputs of both members raised FDE by **4.28 px** for synthetic training and **6.46 px** for real training. The forecasts use equal weights. [Matched two-model ensembles](../../outputs/fred_synthetic_forecasting/paired_ensembles_v10_v8.json)
+
+Adding the matched compact CNN gives **78.19 px** with synthetic training and **71.54 px** with real training. Removing all three members' event inputs costs **3.47 px** for synthetic training with a 95% interval of **+1.06 to +6.30 px**. The real ensemble loses **6.72 px**. [Matched three-model ensembles](../../outputs/fred_synthetic_forecasting/paired_ensembles_three.json)
+
+Replacing the stock airframes with the five procedural proxies at the same camera settings reduced paired ResNet18 FDE from **82.81 to 81.78 px**. The replacement's 95% interval was **−4.88 to +2.27 px**. Both used the same target paths, labels, sensor settings, and box initialization. The proxy ResNet18 gained **8.74 px** from events on the common real validation anchors. Averaging it with the synthetic spatial and compact models yielded **77.99 px**. [Paired airframe training control](../../outputs/fred_synthetic_forecasting/paired_airframe_models.json), [Ensembles with the procedural airframes](../../outputs/fred_synthetic_forecasting/paired_ensembles_airframes.json)
+
+The pilot capture audits used 300 windows from synthetic validation and 400 from training FRED. The numbers below are 10th, median and 90th percentiles for one causal 100 ms window.
+
+| Capture | Full sensor event counts | Anchor crop event counts | Event-stack occupancy |
+|---|---:|---:|---:|
+| Real FRED, training | 1,890 / 9,125 / 99,391 | 156 / 1,028 / 11,654 | .0035 / .0170 / .1029 |
+| Calibrated stock | 177 / 6,633 / 74,967 | 128 / 850 / 3,342 | .0020 / .0104 / .0656 |
+| Matched procedural airframes | 416 / 7,086 / 76,258 | 174 / 1,140 / 4,005 | .0028 / .0130 / .0679 |
+| Fast response, variable contrast and rotor rate | 1,181 / 10,384 / 88,160 | 152 / 1,709 / 11,822 | .003 / .015 / .082 |
+| Tighter visual extent and variable annotation clock | 759 / 6,341 / 58,323 | 80 / 1,173 / 6,655 | .0033 / .0139 / .0524 |
+
+[Real event audit](../../outputs/fred_synthetic_forecasting/audit_real_train_events.json), [Calibrated stock audit](../../outputs/fred_synthetic_forecasting/audit_synthetic_v10_val_events.json), [Matched procedural airframe audit](../../outputs/fred_synthetic_forecasting/audit_synthetic_v11_val_events.json), [Fast-response audit](../../outputs/fred_synthetic_forecasting/audit_synthetic_v13_val_events.json), [Tighter-footprint audit](../../outputs/fred_synthetic_forecasting/audit_synthetic_v14_val_events.json)
+
+The completed fast-response proxy training set matched the FRED same-pixel polarity timing closely, at **1.051 ms** versus **1.006 ms** for the median opposite-polarity gap. Its median event-center lead was **23.77 ms** versus **23.48 ms**. Its median crop count was **3,119** versus **1,028** in FRED, so the complete training set had stronger target activity than the early synthetic validation pilot. [Full fast-response training statistics](../../outputs/fred_synthetic_forecasting/audit_synthetic_v13_full_train.json), [Full fast-response trail measurements](../../outputs/fred_synthetic_forecasting/trails_synthetic_v13_full_train.json)
+
+The fast-response ResNet18 reached **81.26 px** paired FDE. Its box-only control continued training on the same annotation tracks and reached **82.29 px**. Averaging three architectures trained on the fast-response dataset gave **78.98 px**, with a **4.50 px** event-input gain. Combining the fast-response ResNet18, high-diversity spatial encoder and calibrated stock compact model gave **77.85 px** versus **71.54 px** for the corresponding real-trained ensemble. Its **3.43 px** event gain had a 95% interval of **+1.40 to +6.08 px**. [Identical track checks](../../outputs/fred_synthetic_forecasting/matched_labels.json), [Fast-response model comparisons](../../outputs/fred_synthetic_forecasting/paired_ensembles_v13.json)
+
+Calibrating contrast by apparent size moved the training crop median to **2,417 events**, the stack occupancy median to **.019** versus **.017** in FRED, and the same-pixel median to **1.148 ms**. Its original ResNet18 scored **84.67 px** FDE on the real validation split. [Scale-calibrated training audit](../../outputs/fred_synthetic_forecasting/audit_synthetic_v15_full_train.json), [Scale-calibrated timing audit](../../outputs/fred_synthetic_forecasting/trails_synthetic_v15_full_train.json), [Scale-calibrated model](../../outputs/fred_synthetic_forecasting/v15_events_warm_transfer.json)
+
+The [trail and annotation audit](TRAILS.md) reports the source-rate, recovery, OFF-response, geometry, and label-clock measurements used to build the follow-up event captures.
+
+## What contributes to the event gain
+
+The paired intervention scores use the same 2,400 real anchors. Zeroing the event input increased FDE by **8.60 px** for the real-trained warm ResNet18 (95% folder-bootstrap interval **+5.05 to +12.89 px**) and by **4.18 px** for the real-trained compact model. The first synthetic physical-motion model gained **0.41 px** (95% interval **+0.04 to +0.82 px**).
+
+| Intervention on the real-trained warm ResNet18 | Change in 800 ms FDE |
+|---|---:|
+| Keep activity near the last four boxes | +1.43 px |
+| Keep surrounding activity | +8.99 px |
+| Replace the three time bins with their mean | +21.13 px |
+| Reverse the three time bins | +33.63 px |
+
+The spatial region is a padded rectangle swept over the last four history boxes. The two time interventions preserve each pixel's total activity and test sensitivity to temporal order. These are inference-time interventions and can change the model's input distribution. The experiment establishes that the real-trained checkpoint uses time-ordered activity near the UAV. [Real event interventions and paired intervals](../../outputs/fred_synthetic_forecasting/event_content_interventions.json)
+
+The reverse transfer also exposed a timing gap. The real-trained ResNet18 gained 8.60 px on real scenes, but gained **−21.90 px** on the unretimed high-diversity synthetic validation set. The calibrated stock-airframe pilot with an adjusted annotation clock reduced that loss to **3.80 px**. Several capture parameters changed together, and the same-RAW clock sweep isolates the annotation-clock effect. [Unretimed synthetic interventions](../../outputs/fred_synthetic_forecasting/event_content_v8.json), [Calibrated stock-airframe interventions](../../outputs/fred_synthetic_forecasting/event_content_v10.json)
+
+In the continuous-capture clock control, the same 900 synthetic anchors and RAW files gave a **26.24 px** event-input penalty with the original clock and **11.36 px** after a 40 ms annotation shift. An 80 ms shift reduced the penalty to **4.70 px**. The calibrated datasets use 40 ms because it brought their observed event-center lead close to the training FRED measurement. [Unshifted clock](../../outputs/fred_synthetic_forecasting/clock_v7_0.json), [40 ms shift](../../outputs/fred_synthetic_forecasting/clock_v7_40.json), [80 ms shift](../../outputs/fred_synthetic_forecasting/clock_v7_80.json)
+
+## Background and stack normalization
+
+The default stack divides every temporal bin by the highest per-pixel count across the full sensor before cropping. The median peak outside the crop was **14 events per bin** in real FRED and **1–2** in the synthetic captures. The 10th percentile of the crop-to-full peak ratio was **0.136** in FRED and **1.0** in the fast-response simulations. In the real training audit, 55% of stronger peripheral peak pixels had at least half the activity in the preceding 100 ms, and 29% had zero activity there. The peripheral model adds sparse, repeating point sources with calibrated rates. It represents the normalization effect in this experiment without assigning a source to each real peak. [Real peak audit](../../outputs/fred_synthetic_forecasting/audit_real_sensor_peaks.json), [Synthetic peak audit](../../outputs/fred_synthetic_forecasting/audit_v15_sensor_peaks.json), [Peak persistence audit](../../outputs/fred_synthetic_forecasting/peripheral_peak_persistence_real.json)
+
+With that model enabled on the scale-calibrated pilot, the median outside peak rose from **2 to 13 events** and the 10th percentile of the crop-to-full ratio fell from **1.0 to 0.168**. The crop peak distribution was unchanged. On the same synthetic windows, the real-trained compact model gained **3.16 px** from events with peripheral activity and **0.96 px** with the original capture. [Peripheral raw audit](../../outputs/fred_synthetic_forecasting/audit_v15_peripheral_sensor_peaks.json), [Original capture intervention](../../outputs/fred_synthetic_forecasting/event_content_v15.json), [Peripheral capture intervention](../../outputs/fred_synthetic_forecasting/event_content_v15_peripheral.json)
+
+In the matched stock-airframe training control, adding peripheral activity shifted paired transfer FDE from **82.81 to 83.95 px**. The difference's 95% interval was **−0.99 to +3.26 px**. The change improved the normalized sensor statistics, while the original stock model had the stronger forecast score. The original source event records were identical in all 80 spot-checked recordings, with all 480 checked target windows free of added events. [Matched peripheral training control](../../outputs/fred_synthetic_forecasting/paired_peripheral_models.json), [Raw-event integrity checks](../../outputs/fred_synthetic_forecasting/peripheral_integrity.json)
+
+For the scale-calibrated data, adding peripheral activity changed the paired-normalization crop peak median from **.521 to .424**. Real FRED measured **.429**. The real-world transfer FDE changed from **84.67 to 82.30 px** for the ResNet18. [Scale-calibrated peripheral training statistics](../../outputs/fred_synthetic_forecasting/audit_synthetic_v15_peripheral_full_train.json), [Scale-calibrated peripheral model](../../outputs/fred_synthetic_forecasting/v15_peripheral_warm_transfer.json)
+
+The burst-thinned dataset brought its training crop-count percentiles to **149 / 1,116 / 11,572** versus **156 / 1,028 / 11,654** in FRED. The same-pixel opposite-polarity median was **1.035 ms** and the median event-center lead was **24.33 ms**. Its median stack occupancy was **.015** versus **.017** in FRED, and its median stack peak was **.309** versus **.429**. This capture had the closest crop-count distribution in the tested training samples. The polarity balance and spatial activity retained measurable differences. [Calibrated density training audit](../../outputs/fred_synthetic_forecasting/audit_synthetic_v15_balanced_full_train.json), [Calibrated density trail audit](../../outputs/fred_synthetic_forecasting/trails_synthetic_v15_balanced_full_train.json)
+
+The paired ResNet18 FDE was **84.77 px** for the scale-calibrated capture, **82.40 px** with peripheral activity, and **85.56 px** after burst thinning. The density-calibrated compact model reached **89.33 px**, compared with **81.24 px** for the calibrated stock compact model. The closer raw event-count statistics came with a higher forecast error for these density-calibrated models. [Matched density and peripheral models](../../outputs/fred_synthetic_forecasting/paired_v15_density_models.json), [Compact density control](../../outputs/fred_synthetic_forecasting/v15_balanced_compact_transfer.json)

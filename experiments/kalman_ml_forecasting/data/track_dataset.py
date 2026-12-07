@@ -637,6 +637,7 @@ class TrackKalmanForecastDataset(torch.utils.data.Dataset):
         min_track_duration_ms: Optional[float] = None,
         max_tracks: Optional[int] = None,
         max_samples: Optional[int] = None,
+        anchor_selection: Optional[Dict[str, List[str]]] = None,
         seed: int = 123,
         cache_dir: Optional[Path] = None,
         filter_missing_representations: bool = True,
@@ -680,6 +681,11 @@ class TrackKalmanForecastDataset(torch.utils.data.Dataset):
         self.history_ms = float(history_ms)
         self.forecast_ms = float(forecast_ms)
         self.folders = folders
+        self.anchor_selection = (
+            {folder: frozenset(stems) for folder, stems in anchor_selection.items()}
+            if anchor_selection is not None
+            else None
+        )
         self.labels_subdir = labels_subdir
         self.tracks_file = tracks_file
         self.label_time_unit = float(label_time_unit)
@@ -1159,6 +1165,8 @@ class TrackKalmanForecastDataset(torch.utils.data.Dataset):
                     end = start + window
                     anchor_idx = history_steps
                     anchor_stem = stems[start + anchor_idx]
+                    if self.anchor_selection is not None and anchor_stem not in self.anchor_selection.get(folder, ()):
+                        continue
                     anchor_time = float(query_times[start + anchor_idx])
                     input_paths: Dict[str, Any] = {}
                     if self.require_representations:
@@ -1591,6 +1599,10 @@ class TrackKalmanForecastDataset(torch.utils.data.Dataset):
             "seed": self.seed,
             "cache_version": self.CACHE_VERSION,
         }
+        if self.anchor_selection is not None:
+            payload["anchor_selection"] = {
+                folder: sorted(stems) for folder, stems in self.anchor_selection.items()
+            }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
     def _cache_path(self) -> Optional[Path]:
