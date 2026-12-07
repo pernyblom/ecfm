@@ -105,6 +105,7 @@ def prepare(args):
     delay_us = round(generation["label_delay_ms"] * 1000)
     folders = (dataset / "dataset_splits/train.txt").read_text(encoding="utf-8").splitlines()
     folders = sorted(line.strip().rstrip("/") for line in folders if line.strip())
+    folders = folders[:args.clip_limit]
     if args.captured_only:
         folders = [name for name in folders if (dataset / name / "Event/capture.json").is_file()]
     source = yaml.safe_load(args.template.read_text(encoding="utf-8"))
@@ -162,6 +163,7 @@ def main():
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument("--cohort-seed", type=int, default=82149)
+    parser.add_argument("--clip-limit", type=int, help="Limit the candidate pool before filtering captures")
     parser.add_argument("--captured-only", action="store_true")
     args = parser.parse_args()
     if args.reuse_reference:
@@ -169,6 +171,8 @@ def main():
         return
     if any(getattr(args, name) is None for name in ("template", "val_split", "output", "modality", "windows")):
         parser.error("Provide --template, --val-split, --output, --modality and --windows to prepare runs.")
+    if args.clip_limit is not None and args.clip_limit < 1:
+        parser.error("--clip-limit must be positive.")
     prepare(args)
 
 

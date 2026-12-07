@@ -177,6 +177,8 @@ For the full box comparison, generate a 12,000-clip continuation (`$master`) wit
 
 For the larger event comparison, run the V13 capture command on `$master` with `--split train --limit 3600` to capture the next 1,200 clips. Prepare event configs with `--windows 3600 --captured-only`. The three arms reuse the event sensor settings and warm-start checkpoint from the 2,400-window run. With the same captures, `--windows 7200 --arms dense spaced --captured-only` compares 1,440 clips with five windows each against 3,600 clips with two windows each.
 
+To add the one-window arm at 7,200 windows, resume capture with `--split train --limit 7200` and prepare with `--windows 7200 --clip-limit 7200 --arms single --captured-only`. The clip limit fixes the candidate pool while later clips are being rendered. For the full event comparison, resume capture with `--split train --limit 12000` and prepare all three arms with `--windows 12000 --clip-limit 12000 --captured-only`. Use a separate output directory for matched warm-start box runs at 12,000 windows to keep the from-scratch comparison available.
+
 `study compare --pair 1 2` reports checkpoint 2 minus checkpoint 1 on each validation metric. Repeat `--repeat-mean 1 4 7` with a group of checkpoints per sampling arm to average repeated-fit errors and bootstrap their difference across validation folders.
 
 The holdout contains 2,400 forecast anchors from 19 real FRED recordings. Checkpoint selection uses the 450 synthetic validation clips. The 12,000-window box models train from scratch. The smaller box comparisons and the event comparisons start from the same pretrained box weights. Event models use the default 100 ms stack.
@@ -193,12 +195,14 @@ The table gives mean 800 ms center error in pixels on the common real FRED holdo
 | Boxes and events | 2,400 | 3 | 84.97 | 84.26 | 83.81 |
 | Boxes | 3,600 | 2 | 83.93 | 80.90 | 81.38 |
 | Boxes and events | 3,600 | 2 | 85.20 | 81.44 | 81.50 |
-| Boxes | 7,200 | 3 | 83.55 | 80.02 | — |
-| Boxes and events | 7,200 | 3 | 84.98 | 80.52 | — |
+| Boxes | 7,200 | 3 | 83.55 | 80.02 | 78.89 |
+| Boxes and events | 7,200 | 3 | 84.98 | 80.52 | 80.89 |
 | Boxes | 12,000 | 3 | 88.29 | 86.16 | 83.57 |
 
 The two-window event arm improves on the five-window event arm by 3.75 px at 3,600 windows (95% paired folder bootstrap interval 1.42 to 5.98 px). The one-window arm gives a similar mean at this budget. At 2,400 windows the event differences are smaller and vary across fits.
 
-At 7,200 windows, increasing the clip count from 1,440 to 3,600 reduces error in all three event fits. The mean reduction is 4.46 px (95% interval 2.92 to 6.22 px). Training the matched box models on the same window selections gives a 3.53 px reduction (1.70 to 5.29 px). In the two-window arm, adding events changes error by +0.51 px (95% interval −1.87 to +3.01 px). This comparison tests five and two windows per clip. The one-window event comparison uses 3,600 training windows.
+At 7,200 windows, increasing the clip count from 1,440 to 3,600 reduces error in all three event fits. The mean reduction is 4.46 px (95% interval 2.92 to 6.22 px). Training the matched box models on the same window selections gives a 3.53 px reduction (1.70 to 5.29 px). In the two-window arm, adding events changes error by +0.51 px (95% interval −1.87 to +3.01 px).
+
+Increasing the clip count again from 3,600 to 7,200 changes the event model's error by +0.36 px (95% paired interval −0.80 to +1.95 px). The one-window arm keeps the FRED-style motion prior and V13 capture settings. Its manifests, paired scores and capture checks are in `outputs/fred_synthetic_forecasting/sampling/full_budget`.
 
 Run manifests, checkpoints and paired comparisons are in `outputs/fred_synthetic_forecasting/sampling`. The common holdout is recorded in `validation_anchors.json`. Source-window coverage for the first fit is recorded in `provenance.json`.

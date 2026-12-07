@@ -1,13 +1,15 @@
 import json
+from argparse import Namespace
 
 import numpy as np
+import pytest
 import torch
 
 from experiments.fred_synthetic_forecasting.background_activity import peripheral_sources, thin_target_bursts
 from experiments.fred_synthetic_forecasting.generate import independent_acceleration, scenario_for, write_labels
 from experiments.fred_synthetic_forecasting.photoreceptor import FallingResponse
 from experiments.fred_synthetic_forecasting.retime_labels import shift_sequence
-from experiments.fred_synthetic_forecasting.sampling import overlap_statistics, select_anchors
+from experiments.fred_synthetic_forecasting.sampling import overlap_statistics, prepare, select_anchors
 from experiments.fred_synthetic_forecasting.study import stack_interventions
 from experiments.fred_synthetic_forecasting.trails import pixel_gaps
 from experiments.kalman_ml_forecasting.data.track_dataset import TrackKalmanForecastDataset
@@ -28,6 +30,33 @@ def test_sampling_uses_nested_cohorts_and_the_same_window_budget():
     assert balanced.keys() == spaced.keys()
     assert set(overlap_statistics(balanced)["anchor_frame_counts"].values()) == {10}
     assert overlap_statistics(balanced)["median_adjacent_event_overlap_ms"] == 0
+
+
+def test_sampling_limits_the_candidate_pool_before_filtering_captures(tmp_path):
+    dataset = tmp_path / "dataset"
+    split = dataset / "dataset_splits"
+    split.mkdir(parents=True)
+    (split / "train.txt").write_text("10002/\n10001/\n10000/\n", encoding="utf-8")
+    (dataset / "generation.json").write_text('{"label_delay_ms": 40}', encoding="utf-8")
+    template = tmp_path / "template.yaml"
+    template.write_text("data: {}\ntrain: {}\n", encoding="utf-8")
+    for folder in ("10000", "10002"):
+        capture = dataset / folder / "Event" / "capture.json"
+        capture.parent.mkdir(parents=True)
+        capture.write_text("{}", encoding="utf-8")
+    options = Namespace(
+        dataset=dataset, template=template, val_split=split / "val.txt", output=tmp_path / "runs",
+        modality="events", arms=["single"], windows=2, seed=123, cohort_seed=12, clip_limit=2,
+        captured_only=True, val_windows=2, epochs=1, workers=0,
+    )
+    with pytest.raises(ValueError, match="from 1 clips"):
+        prepare(options)
+    capture = dataset / "10001" / "Event" / "capture.json"
+    capture.parent.mkdir(parents=True)
+    capture.write_text("{}", encoding="utf-8")
+    prepare(options)
+    manifest = options.output / "events_2_single_s123" / "anchors.json"
+    assert set(json.loads(manifest.read_text(encoding="utf-8"))) == {"10000", "10001"}
 
 
 def test_anchor_selection_filters_before_capping_and_has_its_own_cache(tmp_path):
