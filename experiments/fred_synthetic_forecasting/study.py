@@ -84,6 +84,14 @@ def validation_dataset(cfg):
                           split_file_key=cfg["data"].get("train_eval_source_split", "train"))
 
 
+def evaluation_dataset(cfg, split):
+    if split == "train_eval":
+        return validation_dataset(cfg)
+    if not (cfg["data"].get("split_files") or {}).get(split):
+        raise ValueError(f"Evaluation requires data.split_files.{split}.")
+    return _build_dataset(cfg, split)
+
+
 def load_forecaster(path, cfg, device):
     checkpoint = torch.load(path, map_location=device)
     model = build_model(checkpoint.get("config", cfg), device)
@@ -96,7 +104,8 @@ def load_forecaster(path, cfg, device):
 
 def score(args):
     cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
-    dataset = validation_dataset(cfg)
+    split = getattr(args, "split", "train_eval")
+    dataset = evaluation_dataset(cfg, split)
     device = torch.device(cfg["train"]["device"] if torch.cuda.is_available() else "cpu")
     loader = _make_loader(dataset, batch_size=cfg["train"]["batch_size"], shuffle=False, train_cfg=cfg["train"])
     model, epoch = load_forecaster(args.checkpoint, cfg, device)
@@ -104,7 +113,7 @@ def score(args):
         metrics = _run_epoch(model=model, loader=loader, device=device, optimizer=None, cfg=cfg, train=False)
     result = {
         "checkpoint": str(args.checkpoint.resolve()), "checkpoint_epoch": epoch,
-        "evaluation_config": str(args.config.resolve()), "samples": len(dataset),
+        "evaluation_config": str(args.config.resolve()), "evaluation_split": split, "samples": len(dataset),
         "folders": len({sample["folder"] for sample in dataset.samples}), "metrics": metrics,
     }
     args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -139,7 +148,10 @@ def mean_predictions(group, predictions):
 
 def compare(args):
     cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
-    dataset = validation_dataset(cfg)
+    split = getattr(args, "split", "train_eval")
+    dataset = evaluation_dataset(cfg, split)
+    if not len(dataset):
+        raise ValueError(f"No eligible forecast anchors in {split}.")
     device = torch.device(cfg["train"]["device"] if torch.cuda.is_available() else "cpu")
     loader = _make_loader(dataset, batch_size=cfg["train"]["batch_size"], shuffle=False, train_cfg=cfg["train"])
     models = [load_forecaster(path, cfg, device)[0] for path in args.checkpoints]
@@ -160,9 +172,9 @@ def compare(args):
     event_groups = [i for i, group in enumerate(groups) if any(models[j].representations for j in group)]
     variants = []
     errors = []
-    horizon_errors = []
+    horizon_sum = 0.
     with torch.inference_mode():
-        for batch in loader:
+        for batch_index, batch in enumerate(loader, 1):
             box, target, history_time, future_time = [
                 value.to(device, non_blocking=True) for value in (
                     batch.past_boxes, batch.future_boxes, batch.past_times_s, batch.future_times_s,
@@ -192,7 +204,10 @@ def compare(args):
             ], dim=-1)
             errors.append(torch.stack([distance.mean(dim=1), distance[:, -1]], dim=1).cpu().numpy())
             if args.horizon_curve:
-                horizon_errors.append(distance.cpu().numpy())
+                horizon_sum += distance.cpu().numpy().sum(axis=0, dtype=np.float64)
+            if split == "test" and (batch_index % 32 == 0 or batch_index == len(loader)):
+                print(f"Scored {min(batch_index * loader.batch_size, len(dataset)):,}/{len(dataset):,} test anchors.",
+                      flush=True)
     errors = np.concatenate(errors)
     folder_names, folder = np.unique([sample["folder"] for sample in dataset.samples], return_inverse=True)
     folder_count = np.bincount(folder)
@@ -208,6 +223,7 @@ def compare(args):
     comparisons.extend(variants)
     labels.extend(f"{labels[i]} ({name})" for i, name in comparisons)
     result = {
+        "evaluation_config": str(args.config.resolve()), "evaluation_split": split,
         "samples": len(dataset), "folders": len(folder_names), "metric_names": ["ade_center_px", "fde_center_px"],
         "estimates": [
             {"checkpoint": name, "mean": errors[:, :, i].mean(axis=0).tolist(),
@@ -215,6 +231,11 @@ def compare(args):
             for i, name in enumerate(labels)
         ],
     }
+    if split == "test":
+        result["recording_error_sums"] = {
+            name: {"samples": int(count), "sums_by_checkpoint": dict(zip(labels, row.T.tolist()))}
+            for name, count, row in zip(folder_names, folder_count, sums)
+        }
     if args.pair:
         pairs = [(first - 1, second - 1) for first, second in args.pair]
         if any(min(first, second) < 0 or max(first, second) >= len(groups) for first, second in pairs):
@@ -255,7 +276,7 @@ def compare(args):
             ]
     if args.horizon_curve:
         steps = np.stack([sample["future_times_s"] - sample["past_times_s"][-1] for sample in dataset.samples])
-        horizon = np.concatenate(horizon_errors).mean(axis=0)
+        horizon = horizon_sum / len(dataset)
         result["horizon_curve"] = {
             "median_step_ms": (1000 * np.median(steps, axis=0)).tolist(),
             "center_error_px": {label: horizon[:, i].tolist() for i, label in enumerate(labels)},
@@ -331,12 +352,14 @@ def main():
     config.add_argument("--backbone", choices=("resnet18", "small_cnn", "event_stack_moments"), default="resnet18")
     config.set_defaults(run=prepare)
     evaluation = commands.add_parser("score")
-    evaluation.add_argument("--config", type=Path, required=True, help="Validation domain configuration")
+    evaluation.add_argument("--config", type=Path, required=True, help="Evaluation domain configuration")
+    evaluation.add_argument("--split", choices=("train_eval", "test"), default="train_eval")
     evaluation.add_argument("--checkpoint", type=Path, required=True)
     evaluation.add_argument("--output", type=Path, required=True)
     evaluation.set_defaults(run=score)
     comparison = commands.add_parser("compare")
-    comparison.add_argument("--config", type=Path, required=True, help="Common validation configuration")
+    comparison.add_argument("--config", type=Path, required=True, help="Common evaluation configuration")
+    comparison.add_argument("--split", choices=("train_eval", "test"), default="train_eval")
     comparison.add_argument("--checkpoints", type=Path, nargs="+", required=True)
     comparison.add_argument("--zero-event-ablation", action="store_true")
     comparison.add_argument("--event-interventions", action="store_true",
