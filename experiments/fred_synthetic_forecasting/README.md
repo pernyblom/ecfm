@@ -206,3 +206,33 @@ At 7,200 windows, increasing the clip count from 1,440 to 3,600 reduces error in
 Increasing the clip count again from 3,600 to 7,200 changes the event model's error by +0.36 px (95% paired interval −0.80 to +1.95 px). The one-window arm keeps the FRED-style motion prior and V13 capture settings. Its manifests, paired scores and capture checks are in `outputs/fred_synthetic_forecasting/sampling/full_budget`.
 
 Run manifests, checkpoints and paired comparisons are in `outputs/fred_synthetic_forecasting/sampling`. The common holdout is recorded in `validation_anchors.json`. Source-window coverage for the first fit is recorded in `provenance.json`.
+
+## Airframe geometry variation
+
+`geometry_study` prepares four matched versions of the V13 replay clips. The `control` rerenders the original aircraft. The `body` version varies shell dimensions and shape, camera dimensions, arm thickness, and guard thickness. The `propeller` version varies blade radius, chord, and thickness within the rotor clearance. The `both` version applies the same two independent draws together. The original mesh defines the reference projection in all four renders, so the pose and rotation schedules stay tied to the same replay.
+
+Prepare and capture the control before preparing each variant. This gives the variant generator the original mesh projection recorded in each `capture.json`. The 120-clip pilot uses the same IDs in all four arms and samples across width and speed groups.
+
+```powershell
+$master = "$out\sampling_master"
+$geometry = "$out\geometry_study"
+& $py -m experiments.fred_synthetic_forecasting.geometry_study --source $master --output $geometry --arm control --pilot-only
+$pilot = @(Get-Content "$geometry\pilot.txt")
+# Run the V13 capture command with --dataset "$geometry\control" --ids $pilot.
+& $py -m experiments.fred_synthetic_forecasting.geometry_study --source $master --output $geometry --arm both --pilot-only
+# Repeat for body and propeller. Run the V13 capture command on each variant with --ids $pilot.
+```
+
+For the full comparison, omit `--pilot-only` and capture the control and each variant using `--split train`. Use the 7,200-window, two-per-clip configurations with `data.events_root` pointed at the chosen geometry arm. The label root, anchor files, synthetic validation captures, ResNet-18 warm start and real FRED holdout are shared by all arms.
+
+The `soft_blades` arm uses the geometry from `both` and lowers rendered blade opacity for small apparent targets. It approximates the reduced contrast of unresolved blades. Its alpha value is recorded with each capture.
+
+## Ensemble training-set size
+
+The three-member sweep reuses the scale-calibrated peripheral ResNet18, V8 spatial encoder, and calibrated stock compact CNN. It retrains each member from its original initialization, including the frozen spatial encoder, and averages the three predicted boxes equally. All sizes use the default 100 ms `event_stack`, a 400 ms box history, and a forecast of 24 steps at 30 Hz.
+
+Use the V8 replay generation command above with `--train 7200 --val 1 --first-id 40000` and write to `$out\ensemble_scaling\stock_replay`. Keep the original seed and FRED acceleration prior. `ensemble_scaling scenarios --member spatial|compact|resnet` prepares the last 4,800 trajectories in each member's capture format. Use the V8 settings for `datasets/spatial`, V10 for `datasets/compact`, and the scale-calibrated proxy settings for `datasets/resnet_base`. Capture the first 2,400 clips to extend the ensemble to 24,000 windows per member and all 4,800 clips to reach 36,000. For ResNet18, run `ensemble_scaling peripheral --member resnet --budget 24000|36000` after capture to add the same peripheral sensor model used by the original ensemble.
+
+Run `ensemble_scaling runs --member <member> --budget <12000|24000|36000>` to write fit configurations for seeds 123, 321, and 725. Every larger cohort includes the same 12,000 archived training anchors and adds five windows per new clip. Checkpoint selection uses the archived synthetic validation recordings. For the matched-update comparison, choose the best synthetic validation checkpoint among the first 8 ResNet18, 7 spatial, and 6 compact epochs at 24,000 windows. These limits give each model within eight optimizer updates of its full 12,000-window schedule.
+
+Evaluate the final-epoch checkpoints at 24,000 and 36,000 windows alongside the validation-selected checkpoints to measure the effect of running the full schedule. In `study compare`, ensemble indices follow the individual checkpoint indices. Pass those indices to `--repeat-mean` to average ensemble errors across seeds. Use `--repeat-pair` with the one-based repeated-fit groups to compute a paired recording-bootstrap interval between budgets or training schedules.

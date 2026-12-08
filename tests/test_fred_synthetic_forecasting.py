@@ -5,8 +5,10 @@ import numpy as np
 import pytest
 import torch
 
+from experiments.fred_synthetic_forecasting.airframes import FRED_AIRFRAMES, vehicle_spec
 from experiments.fred_synthetic_forecasting.background_activity import peripheral_sources, thin_target_bursts
 from experiments.fred_synthetic_forecasting.generate import independent_acceleration, scenario_for, write_labels
+from experiments.fred_synthetic_forecasting.geometry_study import small_blade_visibility, vary_appearance
 from experiments.fred_synthetic_forecasting.photoreceptor import FallingResponse
 from experiments.fred_synthetic_forecasting.retime_labels import shift_sequence
 from experiments.fred_synthetic_forecasting.sampling import overlap_statistics, prepare, select_anchors
@@ -14,6 +16,30 @@ from experiments.fred_synthetic_forecasting.study import stack_interventions
 from experiments.fred_synthetic_forecasting.trails import pixel_gaps
 from experiments.kalman_ml_forecasting.data.track_dataset import TrackKalmanForecastDataset
 from experiments.kalman_ml_forecasting.models.event_stack_moments import EventStackMomentsEncoder
+
+
+def test_geometry_arms_apply_the_same_independent_draws_and_preserve_rotor_rates():
+    base = vehicle_spec(FRED_AIRFRAMES["air75_proxy"])
+    control, body, propeller, both = [
+        vary_appearance(base, arm, width_px=19, seed=37182, clip_id=10001)
+        for arm in ("control", "body", "propeller", "both")
+    ]
+    assert control == base
+    assert body["appearance"] == both["appearance"] != base["appearance"]
+    assert propeller["appearance"] == base["appearance"]
+    assert propeller["prop"] == both["prop"] != base["prop"]
+    assert body["prop"] == base["prop"]
+    assert propeller["prop"]["blade_length_m"] <= .96 * base["prop"]["blade_length_m"]
+    assert all(variant["rotors"] == base["rotors"] for variant in (body, propeller, both))
+    for key in ("max_rpm", "thrust_coeff_n_per_rad2", "torque_coeff_nm_per_rad2", "blade_count"):
+        assert both["prop"][key] == base["prop"][key]
+
+
+def test_blade_visibility_increases_with_apparent_size_for_the_same_clip():
+    visibility = [small_blade_visibility(width, 37182, 10001) for width in (10, 30, 70)]
+    assert 0 < visibility[0] < visibility[1] < visibility[2] <= 1
+    assert .10 <= visibility[0] <= .45
+    assert .72 <= visibility[2] <= 1.
 
 
 def test_sampling_uses_nested_cohorts_and_the_same_window_budget():

@@ -129,3 +129,35 @@ For the scale-calibrated data, adding peripheral activity changed the paired-nor
 The burst-thinned dataset brought its training crop-count percentiles to **149 / 1,116 / 11,572** versus **156 / 1,028 / 11,654** in FRED. The same-pixel opposite-polarity median was **1.035 ms** and the median event-center lead was **24.33 ms**. Its median stack occupancy was **.015** versus **.017** in FRED, and its median stack peak was **.309** versus **.429**. This capture had the closest crop-count distribution in the tested training samples. The polarity balance and spatial activity retained measurable differences. [Calibrated density training audit](../../outputs/fred_synthetic_forecasting/audit_synthetic_v15_balanced_full_train.json), [Calibrated density trail audit](../../outputs/fred_synthetic_forecasting/trails_synthetic_v15_balanced_full_train.json)
 
 The paired ResNet18 FDE was **84.77 px** for the scale-calibrated capture, **82.40 px** with peripheral activity, and **85.56 px** after burst thinning. The density-calibrated compact model reached **89.33 px**, compared with **81.24 px** for the calibrated stock compact model. The closer raw event-count statistics came with a higher forecast error for these density-calibrated models. [Matched density and peripheral models](../../outputs/fred_synthetic_forecasting/paired_v15_density_models.json), [Compact density control](../../outputs/fred_synthetic_forecasting/v15_balanced_compact_transfer.json)
+
+## Matched airframe geometry variation
+
+Each arm uses the same 3,600 replay clips and 7,200 forecast windows. The annotations, sensor settings, ResNet18 warm start and 2,400 real validation anchors are shared. Each number averages three fits. The fresh control rerenders the original V13 geometry. Differences and 95% recording-bootstrap intervals use that control as the reference.
+
+| Geometry | 800 ms real FRED center error | Difference from fresh control |
+|---|---:|---:|
+| Fresh V13 control | 81.17 px | — |
+| Body variation | 80.96 px | −0.21 px [−1.03, +0.52] |
+| Propeller variation | 81.05 px | −0.12 px [−0.52, +0.35] |
+| Body and propeller variation | 81.94 px | +0.78 px [−0.82, +2.57] |
+| Body and propeller variation with softer blades | 80.84 px | −0.33 px [−1.53, +0.99] |
+
+Softer blades improved the combined-geometry point estimate by 1.11 px, with a paired interval of −2.45 to +0.07 px for soft minus opaque blades. The earlier saved V13 capture scored 80.52 px. The matched 7,200-window boxes-only model scored 80.02 px. The real-trained ResNet18 reference used 12,000 windows and scored 71.23 px. [Paired geometry scores](../../outputs/fred_synthetic_forecasting/geometry_study/score_summary.json) · [Blade-visibility comparison](../../outputs/fred_synthetic_forecasting/geometry_study/blade_visibility_comparison.json)
+
+In 521 size- and speed-matched audit windows per source, the fraction with at least three pixels showing repeated cycles was 64.5% for the fresh control, 59.9% for combined geometry, 60.5% for softer blades, and 32.6% for real FRED. For targets under 21 px, the fractions were 53%, 45%, 42% and 13%, respectively. Median detected periods stayed around 3.6 ms in synthetic windows and 1.7 ms in FRED. [Matched RAW audit](../../outputs/fred_synthetic_forecasting/geometry_study/full_audit.json) · [All-capture settings and integrity](../../outputs/fred_synthetic_forecasting/geometry_study/capture_integrity.json)
+
+## Scaling the event ensemble
+
+The ensemble averages predicted boxes from the scale-calibrated peripheral ResNet18, V8 spatial encoder, and calibrated stock compact CNN. Each budget uses three independent training seeds, the original warm starts and the same synthetic validation split for checkpoint selection. The spatial encoder stays frozen. Evaluation uses the same 2,400 real FRED anchors from 19 recordings and the trailing 100 ms `event_stack`. Paired intervals resample those recordings and average the three fits.
+
+| Windows per member | Synthetic replay clips | ResNet18 FDE (px) | Spatial FDE (px) | Compact FDE (px) | Ensemble FDE (px) | Ensemble error increase with events zeroed (px) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 12,000 | 2,400 | 81.81 | 82.85 | 82.45 | 78.75 | +2.61 |
+| 24,000 | 4,800 | 79.79 | 83.19 | 81.02 | 76.93 | +4.05 |
+| 36,000 | 7,200 | 77.47 | 83.64 | 79.66 | 75.37 | +5.47 |
+
+The 800 ms ensemble error drops 1.81 px from 12,000 to 24,000 windows, with a paired 95% interval of 0.87 to 2.79 px of improvement. The increase to 36,000 windows improves it by another 1.56 px (0.74 to 2.36 px). The 36,000-window result is 2.39 px below the archived synthetic ensemble's 77.77 px, with a paired interval of −4.72 to +0.67 px for the difference. The real-trained ensemble scored 71.54 px, leaving a gap of 3.83 px (0.89 to 7.12 px). [Learning curve](../../outputs/fred_synthetic_forecasting/ensemble_scaling/ensemble_scaling.png) · [Paired scores](../../outputs/fred_synthetic_forecasting/ensemble_scaling/real_comparison_summary.json)
+
+With the checkpoint search capped at roughly the same number of optimizer updates as the 12,000-window runs, the 24,000-window ensemble scored 76.76 px. It improved by 1.99 px (1.06 to 2.92 px). Using the final epochs increased ensemble FDE over validation-selected checkpoints by 1.88 px at 24,000 windows (0.78 to 3.02 px) and 1.35 px at 36,000 windows (0.47 to 2.11 px). The final epochs had lower synthetic training error and higher synthetic validation error. Event ablation shows an increasing ensemble benefit across the three budgets. At 36,000 windows it increases standalone ResNet18 FDE by 11.61 px and compact CNN FDE by 7.35 px, while reducing the standalone spatial encoder's FDE by 1.48 px. [Checkpoint selection diagnostics](../../outputs/fred_synthetic_forecasting/ensemble_scaling/checkpoint_selection.json) · [Complete comparison and horizon curves](../../outputs/fred_synthetic_forecasting/ensemble_scaling/real_comparison.json)
+
+Each larger budget adds five windows per new clip and retains every original 12,000-window anchor. The same 4,800 new trajectories are rendered under each member's capture settings. They expand coverage from 844 source FRED tracks at 12,000 windows to 1,098 at 24,000 and 1,225 at 36,000, all drawn from the 72 original donor recordings. The median whole-recording RAW event count in the new 36,000-window cohort is 1–9% below the archived cohort across the three capture settings. [Replay coverage](../../outputs/fred_synthetic_forecasting/ensemble_scaling/donor_coverage.json) · [Capture and anchor integrity](../../outputs/fred_synthetic_forecasting/ensemble_scaling/verified_36000.json)

@@ -120,7 +120,7 @@ def render(path, motion_scale, contrast_scale, source_rate, temporal_noise, fred
            motion_attitude=False, contrast_spread=0., spatial_sampling=1, on_contrast_scale=1.,
            size_contrast_slope=0.):
     import cv2
-    from panda3d.core import Mat4, loadPrcFileData
+    from panda3d.core import Mat4, TransparencyAttrib, loadPrcFileData
 
     cv2.setNumThreads(1)
     loadPrcFileData("", "notify-level-display error\nnotify-level-device error\nwin-size 64 64")
@@ -128,6 +128,9 @@ def render(path, motion_scale, contrast_scale, source_rate, temporal_noise, fred
     spec = scenario["forecasting_replay"]
     if spec["version"] != 1:
         raise ValueError(f"{path} has an unsupported replay version")
+    propeller_opacity = float(spec.get("propeller_opacity", 1.))
+    if not 0. <= propeller_opacity <= 1.:
+        raise ValueError(f"{path} has an invalid propeller_opacity")
     sim = Simulation.from_yaml(path)
     observer = sim.vehicles["observer"]
     target = sim.vehicles["target"]
@@ -212,16 +215,25 @@ def render(path, motion_scale, contrast_scale, source_rate, temporal_noise, fred
         )
         viewer._sync_vehicle_nodes()
         viewer._apply_view_camera(view, capture_camera, lens)
-        reference = project_node_bounds(viewer.vehicle_nodes["target"], capture_camera, lens, image_size)
-        span = spec["nominal_span_m"]
-        span_xy = np.full(2, span)
-        if reference is not None:
-            w, h = reference["bbox_xywhn"][2:]
-            span_xy = 10 / focal * np.asarray([w * width, h * height])
-            span = math.sqrt(float(np.prod(span_xy)))
+        reference_span = spec.get("reference_span_xy_m")
+        if reference_span is not None:
+            span_xy = np.asarray(reference_span, dtype=float)
+            if span_xy.shape != (2,) or not np.isfinite(span_xy).all() or np.any(span_xy <= 0):
+                raise ValueError(f"{path} has an invalid reference_span_xy_m")
+        else:
+            reference = project_node_bounds(viewer.vehicle_nodes["target"], capture_camera, lens, image_size)
+            span_xy = np.full(2, spec["nominal_span_m"])
+            if reference is not None:
+                w, h = reference["bbox_xywhn"][2:]
+                span_xy = 10 / focal * np.asarray([w * width, h * height])
+        span = math.sqrt(float(np.prod(span_xy)))
         if hide_propellers:
             for blade in viewer.propeller_nodes["target"]:
                 blade.hide()
+        elif propeller_opacity < 1.:
+            for blade in viewer.propeller_nodes["target"]:
+                blade.setTransparency(TransparencyAttrib.MAlpha)
+                blade.setAlphaScale(propeller_opacity)
         region = RegionCapture(viewer, view, lens, image_size, roi, spatial_sampling) if roi is not None else None
         for i, t in enumerate(times):
             sim.time_s = float(t)
@@ -321,6 +333,8 @@ def render(path, motion_scale, contrast_scale, source_rate, temporal_noise, fred
             "target_scale_xy": target_scale_xy,
             "optical_blur_sigma": optical_blur_sigma,
             "motion_attitude": motion_attitude,
+            "propeller_opacity": propeller_opacity,
+            "reference_span_xy_m": span_xy.tolist(),
             "foreground_keep": foreground_keep if fred_density else 1.,
             "background_keep": background_keep if fred_density else 1.,
             "positive_fraction": float(output[:, 2].mean()) if len(output) else None, "events": count}

@@ -229,17 +229,30 @@ def compare(args):
         ]
     if args.repeat_mean:
         repeats = [np.asarray(group) - 1 for group in args.repeat_mean]
-        if any(group.min() < 0 or group.max() >= len(models) for group in repeats):
-            raise ValueError("Repeated fits must reference one-based checkpoint indices.")
-        reference = scores[:, :, repeats[0]].mean(axis=2)
+        if any(group.min() < 0 or group.max() >= len(groups) for group in repeats):
+            raise ValueError("Repeated fits must reference one-based checkpoint or ensemble indices.")
+        repeat_errors = [errors[:, :, group].mean(axis=(0, 2)) for group in repeats]
+        repeat_scores = [scores[:, :, group].mean(axis=2) for group in repeats]
         result["repeated_fit_averages"] = [
             {"checkpoints": [labels[i] for i in group],
-             "mean": errors[:, :, group].mean(axis=(0, 2)).tolist(),
+             "mean": mean.tolist(),
              "delta_vs_first_average_95pct_folder_bootstrap": np.quantile(
-                 scores[:, :, group].mean(axis=2) - reference, [.025, .975], axis=0,
+                 bootstrap - repeat_scores[0], [.025, .975], axis=0,
              ).tolist()}
-            for group in repeats
+            for group, mean, bootstrap in zip(repeats, repeat_errors, repeat_scores)
         ]
+        if args.repeat_pair:
+            pairs = [(first - 1, second - 1) for first, second in args.repeat_pair]
+            if any(min(first, second) < 0 or max(first, second) >= len(repeats) for first, second in pairs):
+                raise ValueError("Repeated-fit pairs must reference one-based --repeat-mean groups.")
+            result["repeated_fit_pairs"] = [
+                {"reference_group": first + 1, "comparison_group": second + 1,
+                 "second_minus_first_mean": (repeat_errors[second] - repeat_errors[first]).tolist(),
+                 "second_minus_first_95pct_folder_bootstrap": np.quantile(
+                     repeat_scores[second] - repeat_scores[first], [.025, .975], axis=0,
+                 ).tolist()}
+                for first, second in pairs
+            ]
     if args.horizon_curve:
         steps = np.stack([sample["future_times_s"] - sample["past_times_s"][-1] for sample in dataset.samples])
         horizon = np.concatenate(horizon_errors).mean(axis=0)
@@ -334,7 +347,9 @@ def main():
     comparison.add_argument("--pair", nargs=2, type=int, action="append", default=[],
                             help="Report second minus first for one-based checkpoint or ensemble indices")
     comparison.add_argument("--repeat-mean", type=int, nargs="+", action="append", default=[],
-                            help="Average errors across one-based checkpoints from repeated fits")
+                            help="Average errors across one-based checkpoints or ensembles from repeated fits")
+    comparison.add_argument("--repeat-pair", nargs=2, type=int, action="append", default=[],
+                            help="Report second minus first for one-based repeated-fit groups")
     comparison.add_argument("--ensemble", type=int, nargs="+", default=[], action="append",
                             help="Average predictions from these one-based checkpoint indices. Repeat for more groups.")
     comparison.add_argument("--output", type=Path, required=True)
@@ -345,6 +360,8 @@ def main():
         parser.error("Folder limits must be positive and require --synthetic.")
     if args.command == "compare" and args.event_subgroups and not args.zero_event_ablation:
         parser.error("--event-subgroups requires --zero-event-ablation.")
+    if args.command == "compare" and args.repeat_pair and not args.repeat_mean:
+        parser.error("--repeat-pair requires --repeat-mean groups.")
     torch.set_float32_matmul_precision("high")
     args.run(args)
 
