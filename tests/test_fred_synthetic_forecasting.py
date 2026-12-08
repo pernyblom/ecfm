@@ -7,6 +7,7 @@ import torch
 
 from experiments.fred_synthetic_forecasting.airframes import FRED_AIRFRAMES, vehicle_spec
 from experiments.fred_synthetic_forecasting.background_activity import peripheral_sources, thin_target_bursts
+from experiments.fred_synthetic_forecasting.export_playback import export_playback
 from experiments.fred_synthetic_forecasting.generate import independent_acceleration, scenario_for, write_labels
 from experiments.fred_synthetic_forecasting.geometry_study import small_blade_visibility, vary_appearance
 from experiments.fred_synthetic_forecasting.photoreceptor import FallingResponse
@@ -100,6 +101,27 @@ def test_anchor_selection_filters_before_capping_and_has_its_own_cache(tmp_path)
             **kwargs, anchor_selection={"10000": [stem]}, max_samples=1,
         )
         assert [sample["anchor_stem"] for sample in dataset.samples] == [stem]
+
+
+def test_playback_preserves_forecasting_box_corners_and_label_clock(tmp_path, monkeypatch):
+    sequence = tmp_path / "10000"
+    write_labels(sequence, 10000, np.array([[.5, .25, .125, .1]]), delay_us=40000)
+    event_dir = sequence / "Event"
+    event_dir.mkdir()
+    (event_dir / "capture.json").write_text('{"width": 1280, "height": 720}', encoding="utf-8")
+    reader = Namespace(records={"t": np.array([40000])}, period_us=2000,
+                       read_window=lambda *_: np.array([[640, 180, 40000, 1]]))
+    monkeypatch.setattr("experiments.fred_synthetic_forecasting.export_playback.IndexedRawReader", lambda _: reader)
+    output = tmp_path / "playback"
+
+    assert export_playback(sequence, output) == 1
+
+    row = json.loads((output / "boxes.jsonl").read_text(encoding="utf-8"))
+    assert row["timestamp_ns"] == 40_000_000
+    assert row["objects"][0]["bbox_xyxy_px"] == [560, 144, 720, 216]
+    assert row["objects"][0]["bbox_xywhn"] == [.5, .25, .125, .1]
+    with np.load(output / "events.npz") as recording:
+        assert recording["events"]["t"].tolist() == [40000]
 
 
 def test_independent_acceleration_swaps_paths_without_changing_anchor_state():

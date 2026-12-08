@@ -8,6 +8,8 @@ The [trail measurements](TRAILS.md) compare pixel recovery, source frame rate, v
 
 The [36,000-window ensemble](#reproduce-the-36000-window-ensemble) reached **67.63 px** center FDE at 800 ms on the canonical FRED test split, versus **65.17 px** for the three real-trained counterparts and **71.30 px** for the archived 12,000-window synthetic ensemble. The synthetic-to-real gap was **2.47 px** with a paired 95% recording-bootstrap interval of **1.50–3.41 px**. [Validation and test results](RESULTS.md)
 
+[How the experiment converged](RESULTS.md#how-the-experiment-converged) · [Inspect and play training clips](#play-back-the-final-training-clips)
+
 ## Generated datasets
 
 The output directory contains the generated scenarios, FRED-format labels, indexed event files, and experiment configurations. The source split manifests record the FRED training folders that were eligible for each synthetic split.
@@ -252,6 +254,8 @@ Every 42-frame event clip supplies six eligible anchors at label indices 11 thro
 
 A source FRED track can provide several replay windows. The 36,000-window cohort uses 6,821 distinct donor windows and the same 72 donor recordings as the smaller cohorts. [Donor coverage](../../outputs/fred_synthetic_forecasting/ensemble_scaling/donor_coverage.json) · [Training donor manifest](../../outputs/fred_synthetic_forecasting/synthetic_v8_windowed/dataset_splits/train_motion_sources.txt) · [Validation donor manifest](../../outputs/fred_synthetic_forecasting/synthetic_v8_windowed/dataset_splits/val_motion_sources.txt)
 
+The real ResNet18's 12,000 sampled windows cover 1,774 tracks in 89 recordings. For adjacent selected anchors on each track, the median gap is 466.7 ms and 14.5% of pairs share time in their trailing 100 ms event windows. The equivalent synthetic ResNet18 counts use neighboring anchors within a replay clip. The median gap is 33.3 ms at both 12,000 and 36,000 windows, and 98.5% and 99.5% of adjacent pairs overlap, respectively. The larger cohort increases trajectory coverage while retaining densely sampled windows within clips. [Real train configuration](../../outputs/fred_synthetic_forecasting/real_events_warm_matched/config.yaml) · [Synthetic cohort manifests](../../outputs/fred_synthetic_forecasting/ensemble_scaling/cohorts/)
+
 ### Motion calibration and scenario settings
 
 The event recipes use `windowed_motion.npz`, calibrated from 80,000 windows of 42 consecutive FRED labels at 30 Hz with a stride of two labels and fit seed `4321`. The trajectory basis preserves all 168 coordinates of the window in normalized center and log-size space. The common box warm start uses the earlier `replay_motion.npz` package with 55,000 windows of 54 labels, stride three, seed `4321` and 216 coordinates. [42-frame calibration record](../../outputs/fred_synthetic_forecasting/windowed_motion.json) · [54-frame calibration record](../../outputs/fred_synthetic_forecasting/replay_motion.json)
@@ -295,6 +299,131 @@ All three captures use `--fred-density`, `--forecast-windows-only`, unit spatial
 
 The `broad` and `calibrated` profiles both draw scene-level foreground and background retention. Their ON threshold factors are 1.55 and 1.35 respectively, and the calibrated profile further scales foreground retention by 3.2 and background retention by 1.8 before capping at one. For V15, contrast spread multiplies thresholds by a clipped log-normal draw in [.28, 2.5]. Its scale adjustment is `(45 / median target width in pixels)^.85` clipped to [.43, 1.8]. The peripheral pass uses seed `176114` and peak-count knots `[2.25, 5, 14, 62, 99.2]` from a 400-window audit of real FRED fitting data. It adds one to three repeating points at previously unoccupied locations outside the crop envelope across the path. This recipe uses the peripheral pass with the original target stream preserved. [Archived peripheral settings](../../outputs/fred_synthetic_forecasting/synthetic_v15_peripheral/background_activity.json) · [Real peak audit](../../outputs/fred_synthetic_forecasting/audit_real_sensor_peaks.json) · [Peripheral event generator](background_activity.py#L18)
 
+### Forecast model and ensemble
+
+The box-only and event forecasters use the same constant-velocity (CV) Kalman filter and learned residual architecture. At the anchor, the filter estimates normalized box center, size and their four rates from observed boxes. At each future step the residual network predicts center and size acceleration. The rollout adds half of that acceleration times the squared step to the CV box, and acceleration times the step to its rates. Each step uses the previous predicted state. The model uses relative history features, a full Kalman state with frame-centered position, and fusion, state and residual MLPs with widths and depths of 256 × 1, 128 × 2 and 256 × 2 respectively. The residual scale is 1. Covariance features and direct event-based initialization of velocity are disabled. [Forecast implementation](../kalman_ml_forecasting/models/kalman_residual.py)
+
+Each sample contains 12 box observations including the anchor and 24 future boxes. At 30 Hz the forecast reaches 800 ms and adjacent observations are 33⅓ ms apart. Event models use only the single trailing interval [anchor − 100 ms, anchor), split into three equal time bins. ON and OFF events are counted together. The stack is normalized by its full-sensor peak across all three bins, resized from 1280 × 720 to 640 × 360, then cropped to an anchor-centered 64 × 64 with zero padding. The crop has no additional count normalization. The dataset uses cleaned tracks with `Event_YOLO` timestamps in microseconds, a minimum track duration of 1,200 ms and a 5 ms label tolerance. Synthetic clock alignment is `none` and real clock alignment is `auto`. One stack enters the forecaster per anchor. The configured temporal GRU is inactive because the experiment does not use a sequence of stacks. [Resolved training data and model configuration](../../outputs/fred_synthetic_forecasting/ensemble_scaling/runs/resnet_36000_s123/config.yaml)
+
+| Member | Event encoder and features | Trainable parameters in forecaster | Residual fit LR / max epochs | Selected epoch at 36,000, in seed order |
+|---|---|---:|---|---|
+| ResNet18 | Randomly initialized ResNet18, pooled final stage and 128-feature projection | 11,469,252 | .0006 / 16 | 3, 4, 7 |
+| Spatial | Frozen `event_stack_position`, six crop-relative coordinates | 195,844 plus 16,899 frozen | .0006 / 14 | 9, 4, 7 |
+| Compact | Three stride-two 3 × 3 convolution blocks with 24, 48 and 96 channels, batch normalization and ReLU, then global pooling and a 96-feature projection | 281,188 | .0004 / 12 | 4, 6, 8 |
+
+The box-only variant has no spatial encoder because its representation list is empty. The spatial member shares its box-history branch and uses an additional frozen, shallow event CNN. It average-pools by two, log-compresses event counts relative to the sample peak, applies convolutions with 3 → 24 → 24 → 3 channels and 5, 5 and 3 pixel kernels, then uses a softmax over pixels in each bin. The position readout combines the learned score with log activity and a center prior of width .7 in normalized crop coordinates. It returns an (x, y) pair per bin and zeros for an empty stack. These six values enter the learned residual alongside the box history and Kalman state. The real spatial counterpart uses the same encoder architecture with separately fitted weights. [Position encoder implementation](../kalman_ml_forecasting/models/event_stack_moments.py) · [Resolved synthetic spatial configuration](../../outputs/fred_synthetic_forecasting/synthetic_v8_positions/physical.yaml) · [Resolved real spatial configuration](../../outputs/fred_synthetic_forecasting/real_events_positions/physical.yaml)
+
+The synthetic spatial CNN is first supervised on the visible center at each bin midpoint, about 83⅓, 50 and 16⅔ ms before the anchor. Its target comes from the smoothed V8 rendered trajectory with newest-to-oldest smoothing weights [11, 3, 2] / 16. Position fitting uses the archived 12,000 V8 event windows, seed 123, eight epochs, batch size 128, AdamW with LR .002 and Smooth L1 with beta .15. It uses horizontal reflections with probability .5, per-channel gain sampled from [.65, 1.35], and sparse background noise with per-element probability .008. The velocity loss is disabled. The pre-fit stage writes `physical.yaml` and `initial.pt`, which fix the encoder used at all three residual-training budgets. [Spatial pre-fit code](fit_event_motion.py)
+
+All three synthetic members initialize the shared weights from the same `synthetic_v3_boxes_extended/best.pt`. The box model was trained on 25,000 windows from 1,500 clips, with 240 synthetic validation clips, batch size 128, LR .001, and up to 26 epochs. Validation selected epoch 10. During migration, the shared weights are copied and the new event-feature columns in the fusion layer start at zero. Shared weights remain trainable during residual fitting. The real ResNet18 starts from the 25,000-window real box model. The real spatial and compact members start from the 12,000-window real box model. Each real event member then trains on 12,000 real event windows. [Warm-start code](warm_start.py) · [Synthetic box warm-start configuration](../../outputs/fred_synthetic_forecasting/synthetic_v3_boxes_extended/config.yaml)
+
+Residual fitting uses AdamW with weight decay .0001, Smooth L1 with beta .05 on normalized boxes, residual L2 weight 0, gradient norm clip 10, batch size 64 and no gradient accumulation. The fits use CUDA, high float32 matrix-multiplication precision and three dataloader workers. Box augmentation and motion decorrelation are disabled. The common dataset seed is 123 and the three fit seeds are 123, 321 and 725. Select the epoch with the lowest synthetic validation center FDE. The 24,000-window matched-update variant restricts that search to epochs 1–8 for ResNet18, 1–7 for spatial and 1–6 for compact, approximately matching the update budgets of the 12,000-window fits.
+
+The CV filter settings are identical across the final synthetic members and their real counterparts. The saved acceleration noise entries are included here for configuration parity. The CV state uses position, size and their first derivatives.
+
+~~~yaml
+kalman:
+  enabled: true
+  motion_model: constant_velocity
+  initial_pos_std: 9.6178901e-06
+  initial_size_std: 0.020246828
+  initial_vel_std: 0.0004936771
+  initial_accel_std: 1.0
+  initial_size_accel_std: 1.0
+  process_pos_std: 4.2104816e-06
+  process_size_std: 1.2950349
+  process_vel_std: 0.13281414
+  process_size_vel_std: 0.003452712
+  process_accel_std: 0.1
+  process_size_accel_std: 0.1
+  measurement_pos_std: 0.010384851
+  measurement_size_std: 0.11314614
+~~~
+
+For each seed the ensemble averages the three predicted boxes at every forecast step before calculating error. The reported synthetic score averages the three seed-specific ensemble scores. The real reference and the archived synthetic reference each use one triplet. [Checkpoint selection diagnostics](../../outputs/fred_synthetic_forecasting/ensemble_scaling/checkpoint_selection.json) · [Test aggregation code](../../outputs/fred_synthetic_forecasting/canonical_test/benchmark.py)
+
+### Prepare and train the final cohort
+
+From the ECFM root, set `$py`, `$sim`, `$simPy` and `$out` as in [Reproduce the experiment](#reproduce-the-experiment). Use the archived captures and `initial.pt` files to reproduce the runs against the original data. To rebuild the archive in a fresh output directory, run the 25,000-window box warm start, the V8 and V10 captures and the V8 spatial position fitting above. Build `synthetic_v15_scale_calibrated` with the V13 generation and capture commands plus the two scale calibration flags. Apply the peripheral pass with `--base "$out\synthetic_v15_scale_calibrated" --output "$out\synthetic_v15_peripheral" --seed 176114` and the real training peak audit. Prepare the ResNet18 and compact configs with the architecture settings above, `--synthetic --events --captured-only --train-samples 12000 --val-samples 2400`, and the following dataset and run names. Use `warm_start` with the box checkpoint to create each `initial.pt`.
+
+| Dataset | Run name | `study prepare --backbone` |
+|---|---|---|
+| `synthetic_v15_peripheral` | `synthetic_v15_peripheral_warm` | `resnet18` |
+| `synthetic_v8_windowed` | `synthetic_v8_positions` | `event_stack_moments` before `fit_event_motion --convolutional` |
+| `synthetic_v10_calibrated` | `synthetic_v10_events_compact` | `small_cnn` |
+
+Generate and capture the continuation before building each cohort's anchor manifests. The `resnet` training directory holds the final peripheral export. Its `resnet_base` sibling holds the original captures used by that pass.
+
+~~~powershell
+& $py -m experiments.fred_synthetic_forecasting.generate --model "$out\windowed_motion.npz" --method replay --simulator $sim --output "$out\ensemble_scaling\stock_replay" --train 7200 --val 1 --first-id 40000 --seed 84433 --dispersion 1 --annotation-noise 1.10 --motion-validation-fraction .19 --quantize-fraction .90 --acceleration-prior fred --airframe-family stock --label-delay-ms 0 --label-delay-std-ms 0 --track-center-smoothing 0 --render-size 1280 720 --render-rate 120
+
+foreach ($member in 'spatial','compact','resnet') {
+    & $py -m experiments.fred_synthetic_forecasting.ensemble_scaling scenarios --root $out --member $member
+}
+
+$datasets = "$out\ensemble_scaling\datasets"
+$common = @('--split','train','--workers','12','--limit','4800','--fred-density','--recovery-us','100','--forecast-windows-only','--contrast-scale','2.1')
+& $simPy -u experiments/fred_synthetic_forecasting/capture.py --dataset "$datasets\spatial" @common --density-profile broad --camera-motion-scale .28 --banking --off-response-us 1000 --region-source-rate 1200
+& $simPy -u experiments/fred_synthetic_forecasting/capture.py --dataset "$datasets\compact" @common --density-profile calibrated --camera-motion-scale .38 --banking --off-response-us 1000 --region-source-rate 1500 --target-scale-xy .75 .62
+& $simPy -u experiments/fred_synthetic_forecasting/capture.py --dataset "$datasets\resnet_base" @common --density-profile calibrated --camera-motion-scale .38 --motion-attitude --off-response-us 180 --region-source-rate 2200 --target-scale-xy .66 .53 --contrast-spread .6 --temporal-noise .08 --on-contrast-scale 1.12 --size-contrast-slope .85
+& $py -m experiments.fred_synthetic_forecasting.ensemble_scaling peripheral --root $out --member resnet --budget 36000 --workers 8
+
+foreach ($member in 'spatial','compact','resnet') {
+    & $py -m experiments.fred_synthetic_forecasting.ensemble_scaling runs --root $out --member $member --budget 36000
+    foreach ($seed in 123,321,725) {
+        $config = "$out\ensemble_scaling\runs\${member}_36000_s$seed\config.yaml"
+        & $py -m experiments.fred_synthetic_forecasting.train --config $config
+        if ($LASTEXITCODE) { throw "Fit failed for $member, seed $seed" }
+    }
+}
+~~~
+
+After the full capture, the `runs` stage can also prepare the two smaller budgets from the nested cohorts. The 24,000-window configurations store a checkpoint every epoch, which makes the matched-update evaluation possible. The local ECFM environment uses Python 3.12.5 and PyTorch 2.6.0 with CUDA 12.4. The sibling UAVSim checkout is `718a1d4` and its environment uses Python 3.14.0 and Panda3D 1.10.16. [Recorded capture driver](../../outputs/fred_synthetic_forecasting/ensemble_scaling/capture_sweep.ps1) · [Recorded training driver](../../outputs/fred_synthetic_forecasting/ensemble_scaling/train_sweep.ps1)
+
 ## Canonical test evaluation
 
 Pass `--split test` to `study score` or `study compare` with a configuration that defines `data.split_files.test`. It uses that list and `data.max_samples_test`. The canonical benchmark extends the existing track annotations with the repository's coordinate converter for the test recordings that lack `cleaned_tracks.txt`. It writes the resulting label view and manifests to `outputs/fred_synthetic_forecasting/canonical_test` and reads the RAW streams from the original dataset. The benchmark reports the full test split and both track annotation sources separately.
+
+On this machine the canonical label view and cached stacks are already prepared. The benchmark validates the checkpoint plan and evaluates all 101,937 shared anchors. The 25 existing-track recordings supply 75,975 anchors. Coordinate conversion supplies the other 25,962 across 22 recordings. For recording 187 the preparation script uses event frame timestamps from `Event/Frames`. FDE measures Euclidean center error at step 24 in sensor pixels. ADE averages center errors over all 24 future steps. The headline scores weight anchors equally, and the paired 95% intervals resample complete recordings 4,000 times with seed 433179. [Test preparation script](../../outputs/fred_synthetic_forecasting/canonical_test/prepare.py) · [Test coverage](../../outputs/fred_synthetic_forecasting/canonical_test/test_coverage.json)
+
+~~~powershell
+& $py -m outputs.fred_synthetic_forecasting.canonical_test.benchmark --plan-only
+& $py -m outputs.fred_synthetic_forecasting.canonical_test.benchmark
+~~~
+
+## Play back the final training clips
+
+The playback export reads the exact indexed RAW and cleaned training boxes for the chosen member. The native viewer overlays those boxes at the event cursor and linearly interpolates between label samples. The capture has events only in the forecast-window portion of the 1.4 s clip, around 0.24–0.57 s for V8 and 0.28–0.61 s for V10 and V15. The viewer shows blank event frames outside those spans. Its accumulation setting controls the polarity overlay for inspection. The trained model uses three time bins and the normalization described above.
+
+The initial playback export treated the top-left coordinates in `cleaned_tracks.txt` as box centers. It drew every box half a box width to the left and half a box height up. The corrected export preserves the original box corners and timestamps. All 504 displayed annotations across the 12 examples match their `Event_YOLO` labels. The forecasting loader already converted the top-left coordinates correctly. [Remaining event-to-label alignment](TRAILS.md#alignment-in-the-final-training-cohort)
+
+The four examples span sparse and dense activity, an archived clip, both extensions of the training cohort and different types of motion. All four IDs occur in the 36,000-window training manifests for all three members. Counts below are for one matched 100 ms training window per clip, before crop or normalization. The spatial window ends 40 ms earlier on the rendering clock by design.
+
+| Clip | What to look for | ResNet18 / spatial / compact events |
+|---|---|---:|
+| `10003` | Archived small racer clip. Sparse target events fall within the box amid very different amounts of background activity. | 1,774 / 11,118 / 40,499 |
+| `42400` | Fast lateral replay past buildings. At 8 ms the target is ahead of the box center in the shifted ResNet18 and compact captures. At 100 ms the trail crosses the box and buildings show up elsewhere in the frame. | 40,588 / 61,550 / 164,531 |
+| `42415` | Small, low-activity UAV. The V8 and compact clips have 49 and 61 events inside the current box over the inspected 100 ms window. | 843 / 83 / 796 |
+| `44818` | Larger target. The two stock captures give visible arm-like patterns at 8 ms. The V15 capture has strong surrounding activity and a dense trail after 100 ms. | 238,548 / 12,713 / 17,769 |
+
+[Matched clip inspection sheet](../../outputs/fred_synthetic_forecasting/ensemble_scaling/playback/training_clips.png)
+
+Run this from the ECFM root. Set `$member` to `resnet`, `spatial` or `compact`, and choose any clip from the table. The `resnet` folder is the one actually used for training, with the peripheral activity pass applied.
+
+~~~powershell
+$root = (Resolve-Path 'outputs/fred_synthetic_forecasting/ensemble_scaling').Path
+$member = 'resnet'
+$clip = '42400'
+$view = "$root/playback/$member/$clip"
+& .\.venv312\Scripts\python.exe -m experiments.fred_synthetic_forecasting.export_playback "$root/datasets/$member/$clip" --output $view
+if ($LASTEXITCODE) { throw 'Playback export failed' }
+
+Push-Location '..\uav_control'
+try {
+    & .\.venv\Scripts\python.exe examples/visualize_synthetic_dataset.py $view --speed .25 --skip-ms 33.333 --accumulation-ms 8
+} finally {
+    Pop-Location
+}
+~~~
+
+Use Space to pause, Left and Right to step by about one label interval, Home to restart, and Q to exit. The default `instant` box display follows the cleaned label track. The export only has event and UAV annotation streams. Use `--accumulation-ms 100` to see the longer trails. Add `--headless --output "$view/trails.mp4"` to save a video with the same playback settings.

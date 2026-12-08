@@ -75,6 +75,21 @@ The fast-response procedural airframes reached **1.051 ms** for the median oppos
 
 [Trail comparison figure](../../outputs/fred_synthetic_forecasting/trail_comparison.png) · [Real event statistics](../../outputs/fred_synthetic_forecasting/trails_real_train.json) · [Simulator sweep](../../outputs/fred_synthetic_forecasting/trails_synthetic_sweep.json) · [Refined recovery sweep](../../outputs/fred_synthetic_forecasting/trails_refined_sweep.json) · [Target scale sweep](../../outputs/fred_synthetic_forecasting/trails_fit_sweep.json)
 
+## Alignment in the final training cohort
+
+The playback export preserves the saved clock. The ResNet18 and compact recipes place the label for each rendered pose 40 ms later on the clock. V8 spatial uses the original timestamps. The visual replay also follows a smoothed trajectory, while the labels retain their sampled box extent and annotation variation. An 8 ms overlay makes the time difference easier to see on fast clips. At 100 ms the cloud also includes older positions along the trail.
+
+We sampled 180 matched training clips, with 60 each from the archive and the two continuation batches. Each clip supplied one anchor shared by all three recipes. The table measures the midpoint of the ON and OFF activity along the annotated direction of motion, relative to the box center interpolated at each event time. The time equivalent divides the measured displacement by the fitted box speed. Positive values indicate that events lead the box along the track. Windows require at least 50 px/s of motion and enough nearby activity in both polarities. The synthetic rows use 151 ResNet18, 153 spatial and 156 compact windows that passed those checks.
+
+| Source | Configured label delay | Median event-center displacement | Median time equivalent |
+|---|---:|---:|---:|
+| Real FRED training audit | — | +4.21 px | +23.48 ms |
+| Synthetic ResNet18 | +40 ms | +4.81 px | +25.64 ms |
+| Synthetic spatial | 0 ms | −3.03 px | −16.02 ms |
+| Synthetic compact CNN | +40 ms | +4.28 px | +22.89 ms |
+
+The shifted recipes have median leads close to FRED in these audits. The spatial recipe has a median lag. The first playback export's coordinate error was independent of both effects and was confined to the viewer overlay. The audit uses the saved training annotations directly. [Synthetic matched-window audit](../../outputs/fred_synthetic_forecasting/ensemble_scaling/playback/alignment_audit.json) · [Real FRED audit](../../outputs/fred_synthetic_forecasting/trails_real_train.json)
+
 ## Reproduce the measurements
 
 ```powershell
