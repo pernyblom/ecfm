@@ -187,3 +187,47 @@ The matched architectures use different event-window budgets in the headline com
 The 36,000-window ensemble improves on the archived synthetic ensemble by 3.66 px at 800 ms, with a paired 95% recording-bootstrap interval of 2.60 to 4.82 px of improvement. Its gain over the 24,000-window matched-update variant is 1.22 px (0.77 to 1.69 px). Compared with the real-trained ensemble, the gap is 2.47 px on the full test split (1.50 to 3.41 px), 2.98 px on recordings with existing tracks (1.84 to 4.13 px), and 0.96 px on recordings with tracks built from coordinates (−0.53 to 2.26 px). Full-split ensemble ADE is 30.85 px for the real-trained model and 31.80 px for the 36,000-window synthetic model. [Test forecast curves and paired gaps](../../outputs/fred_synthetic_forecasting/canonical_test/test_comparison.png) · [Test scores by annotation source](../../outputs/fred_synthetic_forecasting/canonical_test/test_scores.json)
 
 Zeroing events increases FDE by 5.90 px for the 36,000-window synthetic ensemble (4.28 to 7.66 px) and 4.40 px for the real-trained ensemble (3.66 to 5.12 px). The strongest standalone synthetic checkpoint family is the 36,000-window ResNet18, which the synthetic ensemble improves on by 3.84 px (2.70 to 5.11 px). The separate boxes-only references score 71.14 px for 7,200 synthetic windows, 72.32 px for 12,000 real windows, and 70.09 px for 25,000 real windows. [Full paired output](../../outputs/fred_synthetic_forecasting/canonical_test/paired_test.json)
+
+## Fixed camera with crop normalization
+
+The moving and fixed cameras used the same archived 12,000 training windows per member, split and warm starts, with seed 123. Both used the trailing 100 ms `event_stack` with `event_count_normalization: joint_max` during training and evaluation. Each model selected its checkpoint on the 2,400 synthetic validation anchors from its camera condition. The comparison uses 2,400 real validation anchors from 19 recordings and measures center error at 800 ms. The archived moving-camera ensemble with full-frame normalization scored 78.57 px at the same budget and seed. [Reproduction and playback](README.md#fixed-camera-and-crop-normalization) · [Archived ensemble scores](../../outputs/fred_synthetic_forecasting/ensemble_scaling/real_comparison.json)
+
+| Model | Moving camera FDE (px) | Fixed camera FDE (px) | Fixed minus moving, paired 95% interval (px) |
+|---|---:|---:|---:|
+| ResNet18 | 81.42 | 82.04 | +0.61 [−3.48, +3.80] |
+| Spatial | 81.70 | 81.91 | +0.22 [−0.04, +0.48] |
+| Compact CNN | 81.49 | 82.53 | +1.04 [+0.15, +1.97] |
+| Three-model ensemble | 79.07 | 78.85 | −0.22 [−1.91, +1.08] |
+
+Zeroing events raised ensemble FDE by 1.39 px [0.35, 2.37] with the moving camera and by 2.77 px [1.27, 4.63] with the fixed camera. The largest change was the standalone ResNet18, for which zeroing events raised FDE by 1.77 px [0.29, 3.17] and 11.00 px [6.92, 16.01], respectively. The fixed-camera ensemble gave similar absolute accuracy on this split. These intervals resample real recordings for one fit per arm. [Paired scores and event ablations](../../outputs/fred_synthetic_forecasting/static_camera_joint_12000/validation_comparison.json)
+
+The median full-recording event count on the synthetic training split fell from 34,797 to 14,112 for ResNet18, from 14,228 to 2,325 for spatial, and from 28,290 to 3,838 for compact. The ResNet18 still received the peripheral activity pass. In a check of 19 training windows, the largest difference it made to the jointly normalized crop was \(5.96 \times 10^{-8}\). The native playback export retained all 8,550 captures, including the spatial validation clip with zero events. [Capture and playback verification](../../outputs/fred_synthetic_forecasting/static_camera_joint_12000/capture_verification.json) · [Crop normalization check](../../outputs/fred_synthetic_forecasting/static_camera_joint_12000/smoke_check.json)
+
+### Real FRED training with crop normalization
+
+The three real models used the archived FRED train and validation split, 12,000 training windows per member, seed 123, and their original warm starts. All three used `joint_max` on the cropped 100 ms `event_stack` during training and validation. The spatial encoder kept its original frozen weights. The real validation split selected epochs 11, 7 and 12 for ResNet18, spatial and compact respectively, counting from one. The synthetic checkpoints use their respective synthetic validation splits for selection. [Run configurations and warm starts](../../outputs/fred_synthetic_forecasting/real_fred_joint_12000/settings.json)
+
+| Model | Real FRED FDE (px) | Moving synthetic FDE (px) | Fixed synthetic FDE (px) |
+|---|---:|---:|---:|
+| ResNet18 | 71.15 | 81.42 | 82.04 |
+| Spatial | 78.10 | 81.70 | 81.91 |
+| Compact CNN | 74.47 | 81.49 | 82.53 |
+| Three-model ensemble | 68.81 | 79.07 | 78.85 |
+
+On the shared 2,400 real validation anchors, the fixed-camera ensemble was 10.04 px behind the real-trained ensemble at 800 ms, with a paired 95% recording-bootstrap interval of 6.29 to 14.76 px. The moving-camera gap was 10.26 px [6.21, 15.09]. Zeroing events increased FDE by 8.91 px [6.06, 12.03] for real training, 1.39 px for moving synthetic training and 2.77 px for fixed synthetic training. The archived full-frame-normalized real ensemble scored 71.54 px on the same validation split. [Paired scores and event ablations](../../outputs/fred_synthetic_forecasting/real_fred_joint_12000/validation_comparison.json)
+
+### Scaling with crop normalization
+
+The larger comparison uses nested 12,000-, 24,000- and 36,000-window training cohorts with seed 123. All models use the same trailing 100 ms `event_stack` and `joint_max` during training and evaluation. The real cohorts cover 1,774, 1,989 and 2,078 tracks from the same 89 recordings. For each synthetic budget, the moving and fixed cameras share the same trajectories and forecast anchors. The comparison uses the validation-selected checkpoints on 2,400 real FRED anchors from 19 recordings. [Cohort verification](../../outputs/fred_synthetic_forecasting/joint_scaling/real_cohort_verification.json) · [Checkpoint selection](../../outputs/fred_synthetic_forecasting/joint_scaling/training_verification.json)
+
+| Windows per member | Real FRED FDE (px) | Moving synthetic FDE (px) | Fixed synthetic FDE (px) |
+|---:|---:|---:|---:|
+| 12,000 | 68.81 | 79.07 | 78.85 |
+| 24,000 | 67.84 | 75.77 | 78.51 |
+| 36,000 | 65.27 | 75.03 | 77.10 |
+
+From 12,000 to 36,000 windows, the real ensemble improves by 3.54 px [2.42, 4.43], the moving synthetic ensemble by 4.04 px [2.52, 5.76], and the fixed synthetic ensemble by 1.75 px [−1.22, 4.98]. From 24,000 to 36,000 windows, the differences are 2.57 px [1.43, 3.86], 0.74 px [−0.14, 1.60], and 1.40 px [−0.96, 4.01] in the same order. Intervals are paired 95% recording-bootstrap intervals for one fit per arm and budget. [Paired scaling summary](../../outputs/fred_synthetic_forecasting/joint_scaling/validation_through_36000_summary.json)
+
+At 36,000 windows, the moving-camera ensemble trails real training by 9.76 px [6.44, 13.52] and the fixed-camera ensemble by 11.83 px [8.33, 15.49]. The gap between the two synthetic camera conditions is 2.07 px [−0.27, 4.28]. Zeroing events increases FDE by 11.29 px for real training, 13.00 px for moving synthetic training and 15.55 px for fixed synthetic training. [Full scores and event ablations](../../outputs/fred_synthetic_forecasting/joint_scaling/validation_through_36000.json)
+
+The fixed-camera export contains 22,950 native sequences across the three capture recipes. This includes 14,400 new captures and 8,550 reused captures. [Capture and playback verification](../../outputs/fred_synthetic_forecasting/joint_scaling/capture_verification.json) · [Example from the added clips](../../outputs/fred_synthetic_forecasting/joint_scaling/native/resnet/42400/trails.mp4)

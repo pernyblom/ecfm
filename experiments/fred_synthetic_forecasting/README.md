@@ -427,3 +427,56 @@ try {
 ~~~
 
 Use Space to pause, Left and Right to step by about one label interval, Home to restart, and Q to exit. The default `instant` box display follows the cleaned label track. The export only has event and UAV annotation streams. Use `--accumulation-ms 100` to see the longer trails. Add `--headless --output "$view/trails.mp4"` to save a video with the same playback settings.
+
+## Fixed camera and crop normalization
+
+The follow-up replays the archived scenarios with `--camera-motion-scale 0`. It keeps each camera's sampled starting position, field of view and pitch. The target follows the same camera-relative replay and the renderer uses each member's original airframe, timing, event sensor and density settings. The ResNet18 still gets the peripheral activity pass. There are paired fits with the existing moving-camera captures and the new fixed-camera captures. Both divide the cropped three-bin stack by its joint maximum and use that setting on the real validation inputs. Checkpoint selection uses the same synthetic validation clips under each camera condition. The first comparison uses the archived 12,000-window cohort and seed 123.
+
+From the ECFM root, prepare the matching split and fit configurations, capture with the fixed camera, and save each recording as an event-only native UAVSim sequence.
+
+~~~powershell
+$py = '.\.venv312\Scripts\python.exe'
+$out = 'outputs\fred_synthetic_forecasting\static_camera_joint_12000'
+& $py -m experiments.fred_synthetic_forecasting.static_camera prepare
+& $py -m experiments.fred_synthetic_forecasting.static_camera capture --workers 12
+& $py -m experiments.fred_synthetic_forecasting.static_camera native --workers 6
+~~~
+
+The indexed FRED captures are in `datasets` and the permanent native playback sequences are in `native/<member>/<clip>`. The native files contain the exact training events and annotation clock. They cover the same event interval as the 800 ms forecasting dataset. The general UAVSim FRED capture CLI has a `--native-output-dir` option for its multimodal capture. This follow-up uses the forecasting replay renderer and writes a compatible event-only native sequence from its final event stream, after any peripheral pass. The viewer uses the annotation timestamps for playback when a clip has zero events.
+
+~~~powershell
+$view = (Resolve-Path "$out\native\resnet\10003").Path
+Push-Location '..\uav_control'
+try {
+    & .\.venv\Scripts\python.exe examples/visualize_synthetic_dataset.py $view --speed .25 --accumulation-ms 8
+} finally {
+    Pop-Location
+}
+~~~
+
+The following commands train the matched controls from their archived warm starts and benchmark the two ensembles on the same held-out real FRED anchors.
+
+~~~powershell
+$checkpoints = @()
+foreach ($arm in 'moving_joint','static_joint') {
+    foreach ($member in 'resnet','spatial','compact') {
+        $run = "$out\runs\$($arm)_$($member)_12000_s123"
+        & $py -m experiments.fred_synthetic_forecasting.train --config "$run\config.yaml"
+        if ($LASTEXITCODE) { throw "Fit failed for $arm $member" }
+        $checkpoints += "$run\best.pt"
+    }
+}
+& $py -m experiments.fred_synthetic_forecasting.study compare --config "$out\real_validation_joint.yaml" --checkpoints @checkpoints --ensemble 1 2 3 --ensemble 4 5 6 --pair 1 4 --pair 2 5 --pair 3 6 --pair 7 8 --horizon-curve --zero-event-ablation --output "$out\validation_comparison.json"
+~~~
+
+Pass `--budget 36000 --seeds 123 321 725` to prepare the original larger cohort and three fits. Supply the same budget to the capture and native commands. Use `--members` and `--ids` to capture or export a subset.
+
+The 12,000-window ensemble scored 78.85 px with the fixed camera and 79.07 px with the moving camera on the matched real validation anchors. [Fixed-camera results and event ablation](RESULTS.md#fixed-camera-with-crop-normalization)
+
+### Scaling the jointly normalized ensembles
+
+The 24,000- and 36,000-window runs use seed 123 and the same three architectures and warm-start checkpoints as the 12,000-window runs. The real FRED cohorts use increasingly long prefixes of the same seeded training-window permutation. The two synthetic arms share the archived anchor manifests at each budget. The fixed-camera dataset reuses the 2,400 training and 450 validation captures per member from the 12,000-window run, and adds 2,400 distinct clips per member at each larger budget. Both synthetic arms keep their archived synthetic validation clips for checkpoint selection. All comparisons use the same 2,400 real validation anchors. [Run plan](../../outputs/fred_synthetic_forecasting/joint_scaling/plan.json)
+
+The larger configurations, captures and training scripts are under `outputs/fred_synthetic_forecasting/joint_scaling`. The two larger fixed-camera cohorts share a capture directory. The resolved configs retain the separate training anchor manifests, and each clip has a persistent native playback export. The 12,000-window datasets remain available in their original directories.
+
+The completed comparison covers all three training sources at all three window budgets. [Scaling results](RESULTS.md#scaling-with-crop-normalization)

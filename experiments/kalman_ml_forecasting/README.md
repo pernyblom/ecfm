@@ -4,6 +4,12 @@ This experiment forecasts UAV boxes with a configurable constant-velocity,
 constant-acceleration, or coupled Kalman
 baseline plus learned residual dynamics from rendered or indexed FRED events.
 
+[Event representations, body and propeller sensitivity](focus/README.md)
+compares six event formats on the same FRED windows and uses matched simulator
+replays to separate blade visibility, body visibility and rotor speed.
+[Interactive patch-deletion heatmaps](focus/results/heatmaps.html) show how
+removing a region changes the forecast and its error.
+
 Model
 - State is `[cx, cy, w, h, vx, vy, vw, vh]` in normalized box coordinates.
 - The learned residual model defaults to a fixed constant-velocity transition,

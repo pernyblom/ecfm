@@ -30,8 +30,6 @@ def export_playback(sequence: Path, output: Path) -> int:
     reader = IndexedRawReader(event_dir / "events.raw")
     stop_us = int(reader.records["t"].max()) + reader.period_us + 1
     decoded = reader.read_window(0, stop_us)
-    if not len(decoded):
-        raise ValueError(f"No events found in {sequence}")
     events = np.empty(len(decoded), dtype=[("x", "<u2"), ("y", "<u2"), ("t", "<i8"), ("p", "?")])
     for column, field in enumerate(events.dtype.names):
         events[field] = decoded[:, column]

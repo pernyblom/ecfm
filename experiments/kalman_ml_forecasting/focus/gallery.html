@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UAV forecast sensitivity</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f6f7f5;color:#182737;font:16px/1.45 system-ui,sans-serif;margin:0}
+main{width:min(1280px,96%);margin:2rem auto 4rem}
+h1{font-size:clamp(26px,3vw,42px);line-height:1.15;letter-spacing:-.04em;margin:.4rem 0}
+h2{font-size:17px;margin:0}
+p{margin:.5rem 0}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+small,.detail,footer{color:#516375;font-size:14px}
+button,select{background:white;border:1px solid #c2cbd1;border-radius:6px;color:inherit;padding:.5rem .7rem;font:inherit;max-width:100%}
+button{cursor:pointer}
+button:hover{background:#e8f4f3}
+nav,.controls,#refs,.row{display:flex;gap:.45rem;align-items:center;flex-wrap:wrap}
+nav{margin:1.4rem 0 1rem}
+.controls{margin:1rem 0;justify-content:space-between}
+#refs{gap:1.2rem;margin:.5rem 0}
+.ref{display:flex;align-items:center;gap:.6rem;font-weight:600}
+.ref img{width:84px;border-radius:3px}
+#legend{width:220px}
+#ramp{height:11px;border-radius:3px}
+#ticks{display:flex;justify-content:space-between;font-size:13px;font-variant-numeric:tabular-nums}
+#models{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.card{min-width:0;background:white;border-radius:7px;border:1px solid #dfe4e6;padding:8px}
+img,canvas{display:block;width:100%;image-rendering:pixelated;aspect-ratio:1}
+canvas{touch-action:none;cursor:crosshair}
+.caption{margin:5px 0;font-size:13px;color:#516375}
+output{display:block;margin-top:.4rem;font-variant-numeric:tabular-nums;font-weight:600}
+#note{margin-top:1rem;max-width:970px}
+footer{border-top:1px solid #cbd4d8;margin-top:1.5rem;padding-top:1rem}
+@media(max-width:980px){#models{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:560px){#models{grid-template-columns:repeat(2,1fr)}}
+</style>
+<main>
+<header><div><small>FRED &nbsp; / &nbsp; KALMAN RESIDUAL FORECASTING &nbsp; / &nbsp; 800 MS</small>
+<h1>Which events move the forecast?</h1></div><div class="detail">64 &times; 64 native pixels &nbsp; &middot; &nbsp; 100 ms of events</div></header>
+<nav><button id="prev" aria-label="Previous example">&#8592;</button><select id="scene" aria-label="Recording"></select><button id="next" aria-label="Next example">&#8594;</button>
+<button id="real">Real data</button><button id="sim">Simulator</button><small id="position"></small></nav>
+<div id="refs"></div><div id="info" class="detail"></div>
+<div class="controls"><div class="row"><select id="intervention" aria-label="Patch replacement"><option value="blank">Blank patch</option><option value="body">Hide blades in patch</option><option value="blades">Hide body in patch</option></select>
+<select id="mode" aria-label="Measure"><option value="shift">Endpoint movement</option><option value="cost">Change in endpoint error</option></select>
+<label>Scale <select id="limit"><option>5</option><option selected>15</option><option>30</option><option>60</option></select> px</label></div>
+<div id="legend"><div id="ramp"></div><div id="ticks"></div></div></div>
+<div id="models"></div>
+<p id="note"></p>
+<small>Hover or drag on a map to inspect the same 8 &times; 8 patch across all six models. Each square marks one intervention, with patch centers 4 pixels apart. Colors saturate at the selected limit. The readouts show the actual effect.</small>
+<footer>Each column shows the input and prediction from one format's three-model ensemble. FDE is center error at 800 ms. The default intervention zeros the patch in all channels after encoding, leaving box history and all other pixels unchanged. In a replay, you can instead replace the patch with the corresponding region of a separately encoded rendering with one part hidden. These local composites can include normalization differences and boundary artifacts. The map shows sensitivity to an intervention. It does not label parts or measure attention weights.
+<p>Input colors show channels with a square-root display gain and clipping at 1. Red, green and blue encode early, middle and late bins for stacks. For CSTR they show mean positive time, optional count and mean negative time. The time surface shows positive, either and negative recency. Reference thumbnails use log counts. Body and blade references come from separate renders, so events can change where parts occlude one another.</p>
+<p>The real example for each recording is nearest the 75th percentile of active target-region pixels in its sampled windows. Replay examples span the 50th, 80th and 95th percentiles of blade-only counts in each airframe family. Selection uses inputs only.</p></footer>
+</main>
+<script>
+const data=/*CASES*/;
+const titles=["Log counts","Binary stack","CSTR3 fixed","CSTR2","Time surface","Peak counts"];
+const $=s=>document.getElementById(s);
+const simulated=data.findIndex(r=>r.title.startsWith("Replay"));
+const ramps={shift:["#10172c","#492981","#b43776","#ef7953","#fff0a0"],cost:["#15629c","#5bb7d5","#f5f4ed","#ef935e","#a82e30"]};
+let at=0,cell=-1;
+data.forEach((r,i)=>$("scene").add(new Option(r.title,i)));
+function color(value,mode,limit){
+ const steps=ramps[mode],u=Math.max(0,Math.min(1,mode==="shift"?value/limit:(1+value/limit)/2))*4;
+ const i=Math.min(3,Math.floor(u)),f=u-i;
+ const rgb=[1,3,5].map(j=>Math.round((1-f)*parseInt(steps[i].slice(j,j+2),16)+f*parseInt(steps[i+1].slice(j,j+2),16)));
+ return "rgb("+rgb.join(",")+")"
+}
+function paint(){
+ const mode=$("mode").value,limit=Number($("limit").value);
+ $("ramp").style.background="linear-gradient(90deg,"+ramps[mode].join(",")+")";
+ $("ticks").innerHTML=(mode==="cost"?[-limit,0,"+"+limit]:[0,limit/2,limit]).map(v=>"<span>"+v+"</span>").join("");
+ $("note").textContent=mode==="shift"?"Brighter patches move the predicted center farther when changed. A large movement can help or hurt accuracy.":"Red means the change made the forecast worse. Blue means it improved. Pale squares had little effect on endpoint error.";
+ data[at].models.forEach((m,j)=>{
+  const canvas=$("map"+j),ctx=canvas.getContext("2d");
+  const values=m[$("intervention").value][mode];
+  values.forEach((v,k)=>{
+   const x=k%15*16,y=Math.floor(k/15)*16;
+   ctx.fillStyle=color(v,mode,limit);ctx.fillRect(x,y,16,16);
+   if(k===cell){ctx.strokeStyle="black";ctx.lineWidth=4;ctx.strokeRect(x+2,y+2,12,12);ctx.strokeStyle="white";ctx.lineWidth=2;ctx.strokeRect(x+2,y+2,12,12)}
+  });
+  const val=cell<0?Math.max(...values.map(Math.abs)):values[cell];
+  $("v"+j).textContent=(cell<0?(mode==="cost"?"Max |effect| ":"Peak "):mode==="cost"&&val>0?"+":"")+val.toFixed(2)+" px";
+  const mark=$("mark"+j);mark.style.display=cell<0?"none":"block";mark.style.left=cell%15*6.25+"%";mark.style.top=Math.floor(cell/15)*6.25+"%";
+ })
+}
+function show(i){
+ at=(i+data.length)%data.length;cell=-1;
+ $("intervention").disabled=at<simulated;
+ if(at<simulated)$("intervention").value="blank";
+ const r=data[at];$("scene").value=at;$("position").textContent=(at+1)+" of "+data.length;
+ $("refs").innerHTML=r.references.map(([k,img])=>'<div class="ref"><img alt="" src="'+img+'">'+({"body":"Body only","blades":"Blades only"}[k]||k)+'</div>').join("");
+ $("info").textContent=r.count.toLocaleString()+" events in the crop, "+r.cycles+" rapidly cycling pixels. "+(at<simulated?"Real recordings have no part labels.":"Separate renders hold the flight path fixed.");
+ $("models").innerHTML=r.models.map((m,j)=>'<div class="card"><h2>'+titles[j]+'</h2><div class="caption">FDE '+m.fde.toFixed(1)+' px</div><div style="position:relative"><img alt="Encoded event crop" src="'+m.image+'"><div id="mark'+j+'" style="position:absolute;width:12.5%;height:12.5%;border:1px solid white;outline:1px solid black"></div></div><div class="caption">Patch effect</div><canvas id="map'+j+'" width="240" height="240"></canvas><output id="v'+j+'"></output></div>').join("");
+ document.querySelectorAll("canvas").forEach(c=>{
+  function spot(e){const r=c.getBoundingClientRect(),idx=(v,w)=>Math.min(14,Math.max(0,Math.floor(v*15/w)));cell=idx(e.clientX-r.left,r.width)+15*idx(e.clientY-r.top,r.height);paint()}
+  c.onpointermove=spot;c.onpointerdown=spot;c.onpointerleave=e=>{if(e.pointerType==="mouse"){cell=-1;paint()}}
+ });paint()
+}
+$("scene").onchange=e=>show(+e.target.value);$("mode").onchange=paint;$("limit").onchange=paint;$("intervention").onchange=paint;
+$("prev").onclick=()=>show(at-1);$("next").onclick=()=>show(at+1);$("real").onclick=()=>show(0);$("sim").onclick=()=>show(simulated);show(0);
+</script></html>
+

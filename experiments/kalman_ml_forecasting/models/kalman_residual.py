@@ -449,7 +449,11 @@ class KalmanResidualForecaster(nn.Module):
         if self.use_filter_state_features:
             if filter_state is None:
                 raise ValueError("filter_state is required when use_filter_state_features=True.")
-            filter_state_features = filter_state[:, self.filter_state_feature_indices]
+            # A slice avoids allocating an index tensor during CUDA graph capture.
+            if self.filter_state_feature_mode == "full":
+                filter_state_features = filter_state[:, :8]
+            else:
+                filter_state_features = filter_state[:, self.filter_state_feature_indices]
             enc.append(
                 _normalize_filter_state_features(
                     filter_state_features,
@@ -484,6 +488,7 @@ class KalmanResidualForecaster(nn.Module):
         future_times_s: torch.Tensor,
         *,
         return_debug: bool = False,
+        filtered_history: tuple[torch.Tensor, torch.Tensor] | None = None,
     ):
         if self.training and self.augment_event_amplitude:
             stack = inputs["event_stack"]
@@ -499,9 +504,11 @@ class KalmanResidualForecaster(nn.Module):
             or self.initial_state_source == "kalman_filter"
         )
         if needs_filter:
-            filter_state, filter_cov = self.kalman_filter.filter_history(
-                past_boxes, past_times_s
-            )
+            # Fixed histories can be filtered once outside a repeated training
+            # or intervention loop. The pair must correspond to this batch.
+            if filtered_history is None:
+                filtered_history = self.kalman_filter.filter_history(past_boxes, past_times_s)
+            filter_state, filter_cov = filtered_history
         event_position = None
         if self.event_velocity_gain is not None:
             stack = inputs["event_stack"]

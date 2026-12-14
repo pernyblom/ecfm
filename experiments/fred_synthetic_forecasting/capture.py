@@ -118,7 +118,15 @@ def render(path, motion_scale, contrast_scale, source_rate, temporal_noise, fred
            hide_propellers=False, recovery_us=100, off_response_us=0., roi=None,
            keep_pixel_bursts=False, fit_target_box=False, target_scale_xy=(1., 1.), optical_blur_sigma=0.,
            motion_attitude=False, contrast_spread=0., spatial_sampling=1, on_contrast_scale=1.,
-           size_contrast_slope=0.):
+           size_contrast_slope=0., hide_body=False, rotor_control=None, pose_sink=None):
+    """Render a replay, optionally changing part visibility or rotor motion.
+
+    rotor_control accepts a phase offset in radians and/or a fixed rate
+    multiplier (scalar or per rotor). pose_sink receives time, rotor nodes,
+    camera, lens and signed angular velocities at each rendered frame.
+    """
+    if rotor_control is not None and not motion_attitude:
+        raise ValueError("Rotor interventions require motion_attitude")
     import cv2
     from panda3d.core import Mat4, TransparencyAttrib, loadPrcFileData
 
@@ -208,6 +216,8 @@ def render(path, motion_scale, contrast_scale, source_rate, temporal_noise, fred
         attitude_rng = np.random.default_rng(sensor["noise_seed"] ^ 0xA7717)
         rotor_angle += attitude_rng.uniform(0, math.tau, len(rotor_rates))
         heading_affinity = attitude_rng.uniform(.25, .80)
+    if rotor_control is not None:
+        rotor_angle += rotor_control.get("phase", 0.)
     try:
         # Set the apparent area scale from the actual Panda mesh at a known depth.
         target.dynamics.state.position_ned = observer_pos + observer.dynamics.state.orientation.rotate(
@@ -227,6 +237,11 @@ def render(path, motion_scale, contrast_scale, source_rate, temporal_noise, fred
                 w, h = reference["bbox_xywhn"][2:]
                 span_xy = 10 / focal * np.asarray([w * width, h * height])
         span = math.sqrt(float(np.prod(span_xy)))
+        # Apply visibility changes after computing scale from the complete mesh.
+        if hide_body:
+            target_node.find("body-visual").hide()
+            for housing in target_node.findAllMatches("**/motor-housing"):
+                housing.hide()
         if hide_propellers:
             for blade in viewer.propeller_nodes["target"]:
                 blade.hide()
@@ -236,6 +251,7 @@ def render(path, motion_scale, contrast_scale, source_rate, temporal_noise, fred
                 blade.setAlphaScale(propeller_opacity)
         region = RegionCapture(viewer, view, lens, image_size, roi, spatial_sampling) if roi is not None else None
         for i, t in enumerate(times):
+            rate_scale = 1.
             sim.time_s = float(t)
             attitude = Quat.from_euler(float(roll[i]), float(tilt[i]), float(pan[i]))
             observer.dynamics.state.orientation = attitude
@@ -264,6 +280,8 @@ def render(path, motion_scale, contrast_scale, source_rate, temporal_noise, fred
                     yaw += yaw_shift
                     thrust = np.linalg.norm(acceleration - [0., 0., 9.80665]) / 9.80665
                     rate_scale = math.sqrt(float(np.clip(thrust, .55, 1.65)))
+                    if rotor_control is not None:
+                        rate_scale = rotor_control.get("fixed", rate_scale)
                     rotor_angle = np.remainder(rotor_angle + rotor_rates * dt * rate_scale, math.tau)
                 forward, right, _ = Quat.from_euler(0., 0., yaw).inverse_rotate(acceleration)
                 body_roll = float(np.clip(math.atan2(right, 9.81), -.60, .60))
@@ -284,6 +302,8 @@ def render(path, motion_scale, contrast_scale, source_rate, temporal_noise, fred
                     camera_pose.setCell(row, 0, camera_pose.getCell(row, 0) * target_scale_xy[0])
                     camera_pose.setCell(row, 2, camera_pose.getCell(row, 2) * target_scale_xy[1])
                 target_node.setMat(capture_camera, camera_pose)
+            if pose_sink is not None:
+                pose_sink(t, viewer.propeller_nodes["target"], capture_camera, lens, rotor_rates * rate_scale)
             frame = viewer._window_frame_bgr(include_debug=False) if region is None else region.frame()
             if frame is None:
                 raise RuntimeError(f"No rendered frame at {t:.6f}s in {path}")
